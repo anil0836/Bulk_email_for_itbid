@@ -736,21 +736,23 @@
         </div>
 
         <ul class="nav flex-column mt-2">
+            @can('dashboard.view')
             <li class="nav-item">
                 <a class="nav-link {{ request()->routeIs('dashboard_view') ? 'active' : '' }}"
                     href="{{ route('dashboard_view') }}">
                     <i class="bi bi-grid"></i> Dashboard
                 </a>
             </li>
-            @canany(['bulk-mail.create', 'bulk-mail', 'campaign.new', 'campaign.create', '/campaign/new'])
+            @endcan
+            @can('campaign.create')
             <li class="nav-item">
                 <a class="nav-link {{ (request()->routeIs('campaign_create_view') && request()->query('mode') !== 'paste' && !request()->routeIs('campaign_bulk_view')) ? 'active' : '' }}"
                     href="{{ route('campaign_create_view') }}">
                     <i class="bi bi-pencil-square"></i> Create Campaign
                 </a>
             </li>
-            @endcanany
-            @can('bulk-mail')
+            @endcan
+            @can('bulk-mail.view')
             <li class="nav-item">
                 <a class="nav-link {{ (request()->routeIs('campaign_bulk_view') || request()->query('mode') === 'paste') ? 'active' : '' }}"
                     href="{{ route('campaign_bulk_view') }}">
@@ -758,18 +760,22 @@
                 </a>
             </li>
             @endcan
+            @can('campaigns.view')
             <li class="nav-item">
                 <a class="nav-link {{ request()->routeIs('campaign_list_view') ? 'active' : '' }}"
                     href="{{ route('campaign_list_view') }}">
                     <i class="bi bi-envelope-paper"></i> My Campaigns
                 </a>
             </li>
+            @endcan
+            @can('signatures.manage')
             <li class="nav-item">
                 <a class="nav-link {{ request()->routeIs('signatures.*') ? 'active' : '' }}"
                     href="{{ route('signatures.index') }}">
                     <i class="bi bi-pen"></i> Signatures
                 </a>
             </li>
+            @endcan
             {{-- <li class="nav-item">
                 <a class="nav-link {{ request()->routeIs('replies_view') ? 'active' : '' }}"
                     href="{{ route('replies_view') }}">
@@ -778,21 +784,23 @@
             </li> --}}
 
             @php
-            $userRole = session('role') ?? (Auth::check() ? Auth::user()->role : 'user');
-            $username = session('username') ?? (Auth::check() ? Auth::user()->username : 'User');
             $currentUser = Auth::user() ?: \App\Models\User::find(session('user_id'));
-            $isTeamManager = $currentUser ? $currentUser->isTeamManager() : false;
-            $isAdmin = $userRole === 'admin' || ($currentUser && method_exists($currentUser, 'hasRole') &&
-            $currentUser->hasRole('Admin'));
+            $userRole = $currentUser ? $currentUser->effectiveRoleSlug() : (session('role') ?? 'user');
+            $username = $currentUser?->username ?? session('username', 'User');
 
             $isManagementActive = request()->routeIs('team_campaigns_view');
             $isAdminActive = request()->routeIs('admin.roles.*') || request()->routeIs('admin_users_view') ||
             request()->routeIs('admin_infrastructure_view') || request()->routeIs('admin.suppressions.*');
             $isSalesforceActive = request()->routeIs('admin.salesforce_*') || request()->routeIs('admin.salesforce*');
-            $canSeeManagement = in_array($userRole, ['admin', 'manager', 'line_manager']) || $isTeamManager ||
-            ($currentUser &&
-            method_exists($currentUser, 'hasRole') && ($currentUser->hasRole('Manager') || $currentUser->hasRole('Line
-            Manager')));
+
+            $canSeeManagement = $currentUser && $currentUser->can('team-campaigns.view');
+            $canSeeRoles = $currentUser && $currentUser->can('roles.manage');
+            $canSeeUsers = $currentUser && $currentUser->can('users.manage');
+            $canSeeInfra = $currentUser && $currentUser->can('infrastructure.manage');
+            $canSeeSuppIndex = $currentUser && $currentUser->can('email-suppressions.view');
+            $canSeeSuppImport = $currentUser && $currentUser->can('email-suppressions.import');
+            $canSeeAdminMenu = $canSeeRoles || $canSeeUsers || $canSeeInfra || $canSeeSuppIndex || $canSeeSuppImport;
+            $canSeeCrmDirectory = $currentUser && $currentUser->can('crm-directory.view');
             @endphp
 
             @if($canSeeManagement)
@@ -825,13 +833,14 @@
             </li>
             @endif
 
-            @if($isAdmin)
+            @if($canSeeAdminMenu || $canSeeCrmDirectory)
             @if(!$canSeeManagement)
             <li class="my-2">
                 <hr class="sidebar-divider">
             </li>
             @endif
 
+            @if($canSeeAdminMenu)
             <!-- Administration Dropdown Menu -->
             <li class="nav-item">
                 <a class="nav-link sidebar-dropdown-toggle {{ $isAdminActive ? 'active-parent' : 'collapsed' }}"
@@ -845,40 +854,52 @@
                 </a>
                 <div class="collapse {{ $isAdminActive ? 'show' : '' }}" id="collapseAdmin">
                     <ul class="nav flex-column sidebar-submenu">
+                        @if($canSeeRoles)
                         <li class="nav-item">
                             <a class="nav-link {{ request()->routeIs('admin.roles.*') ? 'active' : '' }}"
                                 href="{{ route('admin.roles.index') }}">
                                 <i class="bi bi-shield-lock"></i> Roles & Permissions
                             </a>
                         </li>
+                        @endif
+                        @if($canSeeUsers)
                         <li class="nav-item">
                             <a class="nav-link {{ request()->routeIs('admin_users_view') ? 'active' : '' }}"
                                 href="{{ route('admin_users_view') }}">
                                 <i class="bi bi-people"></i> Users & Limits
                             </a>
                         </li>
+                        @endif
+                        @if($canSeeInfra)
                         <li class="nav-item">
                             <a class="nav-link {{ request()->routeIs('admin_infrastructure_view') ? 'active' : '' }}"
                                 href="{{ route('admin_infrastructure_view') }}">
                                 <i class="bi bi-hdd-network"></i> IPs & Domains
                             </a>
                         </li>
+                        @endif
+                        @if($canSeeSuppIndex)
                         <li class="nav-item">
                             <a class="nav-link {{ request()->routeIs('admin.suppressions.index') ? 'active' : '' }}"
                                 href="{{ route('admin.suppressions.index') }}">
                                 <i class="bi bi-shield-x"></i> Email Suppressions
                             </a>
                         </li>
+                        @endif
+                        @if($canSeeSuppImport)
                         <li class="nav-item">
                             <a class="nav-link {{ request()->routeIs('admin.suppressions.import') ? 'active' : '' }}"
                                 href="{{ route('admin.suppressions.import') }}">
                                 <i class="bi bi-file-earmark-arrow-up"></i> Import Suppression CSV
                             </a>
                         </li>
+                        @endif
                     </ul>
                 </div>
             </li>
+            @endif
 
+            @if($canSeeCrmDirectory)
             <!-- CRM Directory Dropdown Menu -->
             <li class="nav-item">
                 <a class="nav-link sidebar-dropdown-toggle {{ $isSalesforceActive ? 'active-parent' : 'collapsed' }}"
@@ -926,6 +947,7 @@
                     </ul>
                 </div>
             </li>
+            @endif
             @endif
 
             <li class="my-2">

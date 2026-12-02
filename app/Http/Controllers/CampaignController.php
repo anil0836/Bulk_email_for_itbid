@@ -39,17 +39,12 @@ class CampaignController extends Controller
             return redirect()->route('login');
         }
 
-        if (
-            !$user->can('bulk-mail.create') &&
-            !$user->can('bulk-mail') &&
-            !$user->can('campaign.new') &&
-            !$user->can('campaign.create') &&
-            !$user->can('/campaign/new')
-        ) {
-            return redirect()->route('dashboard_view')->with('danger', 'Unauthorized. You do not have permission to create bulk campaigns.');
+        if (!$user->can('campaign.create')) {
+            abort(403, 'Unauthorized. You do not have permission to create campaigns.');
         }
 
-        $mode = $request->query('mode', 'crm');
+        $requestedMode = $request->query('mode', 'crm');
+        $mode = ($requestedMode === 'paste' && $user->can('bulk-mail.create')) ? 'paste' : 'crm';
         $leadResult = $this->sfService->getLeadPicklists();
         $leadPicklists = $leadResult['success'] ? ($leadResult['fields'] ?? []) : [];
         $contactResult = $this->sfService->getContactPicklists();
@@ -68,15 +63,13 @@ class CampaignController extends Controller
             return redirect()->route('login');
         }
 
-        if (!$user->can('bulk-mail.view') && !$user->can('bulk-mail')) {
-            return redirect()->route('dashboard_view')->with('danger', 'Unauthorized. You do not have permission to access the bulk email tool.');
+        if (!$user->can('bulk-mail.view')) {
+            abort(403, 'Unauthorized. You do not have permission to access the bulk email workspace.');
         }
 
         $mode = 'paste';
-        $leadResult = $this->sfService->getLeadPicklists();
-        $leadPicklists = $leadResult['success'] ? ($leadResult['fields'] ?? []) : [];
-        $contactResult = $this->sfService->getContactPicklists();
-        $contactPicklists = $contactResult['success'] ? ($contactResult['fields'] ?? []) : [];
+        $leadPicklists = [];
+        $contactPicklists = [];
 
         return view('campaigns.create', compact('mode', 'leadPicklists', 'contactPicklists'));
     }
@@ -89,6 +82,10 @@ class CampaignController extends Controller
         $user = Auth::user() ?: User::find(session('user_id'));
         if (!$user) {
             return redirect()->route('login');
+        }
+
+        if (!$user->can('campaigns.view')) {
+            abort(403, 'Unauthorized. You do not have permission to view campaigns.');
         }
 
         // Fetch campaigns belonging to this user account
@@ -114,9 +111,17 @@ class CampaignController extends Controller
             return redirect()->route('login');
         }
 
+        if (!$user->can('campaign.reports')) {
+            abort(403, 'Unauthorized. You do not have permission to view campaign reports.');
+        }
+
+        if (!Campaign::where('id', $campaignId)->exists()) {
+            abort(404, 'Campaign not found.');
+        }
+
         $campaign = Campaign::accessibleBy($user)->find($campaignId);
         if (!$campaign) {
-            return redirect()->route('dashboard_view')->with('danger', 'Unauthorized or campaign not found.');
+            abort(403, 'Unauthorized access to campaign report.');
         }
 
         // Fetch accessible campaigns for the interactive sidebar
@@ -143,19 +148,30 @@ class CampaignController extends Controller
             return response()->json(['error' => 'Unauthenticated.'], 401);
         }
 
-        if (
-            !$user->can('bulk-mail.create') &&
-            !$user->can('bulk-mail') &&
-            !$user->can('campaign.new') &&
-            !$user->can('campaign.create') &&
-            !$user->can('/campaign/new')
-        ) {
-            return response()->json(['error' => 'Unauthorized. You do not have permission to compose or validate bulk campaigns.'], 403);
-        }
-
         $recipientIds = $request->input('recipient_ids', []);
         $recipientEmails = $request->input('recipient_emails', []);
+        $sourceMode = strtolower(trim((string) $request->input('source_mode', '')));
         $appUsername = $user->username ?: 'admin';
+
+        if (!empty($recipientIds) && !$user->can('campaign.create')) {
+            return response()->json(['error' => 'Unauthorized. Create Campaign permission required to validate CRM recipients.'], 403);
+        }
+
+        if (!empty($recipientEmails) && !$user->can('bulk-mail.create')) {
+            return response()->json(['error' => 'Unauthorized. Bulk Email Compose permission required to validate bulk email recipients.'], 403);
+        }
+
+        if ($sourceMode === 'crm' && !$user->can('campaign.create')) {
+            return response()->json(['error' => 'Unauthorized. Create Campaign permission required.'], 403);
+        }
+
+        if (in_array($sourceMode, ['bulk', 'paste', 'csv'], true) && !$user->can('bulk-mail.create')) {
+            return response()->json(['error' => 'Unauthorized. Bulk Email Compose permission required.'], 403);
+        }
+
+        if (!$user->can('campaign.create') && !$user->can('bulk-mail.create')) {
+            return response()->json(['error' => 'Unauthorized. You do not have permission to compose or validate recipients.'], 403);
+        }
 
         if (empty($recipientIds) && empty($recipientEmails)) {
             return response()->json(['error' => 'No recipients selected or emails pasted.'], 400);
@@ -316,18 +332,33 @@ class CampaignController extends Controller
             return response()->json(['error' => 'Unauthenticated.'], 401);
         }
 
-        if (
-            !$user->can('bulk-mail.send') &&
-            !$user->can('bulk-mail') &&
-            !$user->can('campaign.create') &&
-            !$user->can('bulk-mail.create')
-        ) {
-            return response()->json(['error' => 'Unauthorized. You do not have permission to send bulk emails.'], 403);
+        $recipientIds = $request->input('recipient_ids', []);
+        $recipientEmails = $request->input('recipient_emails', []);
+        $sourceMode = strtolower(trim((string) $request->input('source_mode', '')));
+
+        if (!empty($recipientIds) && !$user->can('campaign.create')) {
+            return response()->json(['error' => 'Unauthorized. Create Campaign permission required to launch CRM campaigns.'], 403);
+        }
+
+        if (!empty($recipientEmails) && !$user->can('bulk-mail.send')) {
+            return response()->json(['error' => 'Unauthorized. Bulk Email Send permission required to send bulk emails.'], 403);
+        }
+
+        if ($sourceMode === 'crm' && !$user->can('campaign.create')) {
+            return response()->json(['error' => 'Unauthorized. Create Campaign permission required.'], 403);
+        }
+
+        if (in_array($sourceMode, ['bulk', 'paste', 'csv'], true) && !$user->can('bulk-mail.send')) {
+            return response()->json(['error' => 'Unauthorized. Bulk Email Send permission required.'], 403);
+        }
+
+        if (!$user->can('bulk-mail.send') && !$user->can('campaign.create')) {
+            return response()->json(['error' => 'Unauthorized. You do not have permission to send campaigns or bulk emails.'], 403);
         }
 
         $userId = $user->id;
         $appUsername = $user->username;
-        $userRole = $user->role;
+        $userRole = $user->effectiveRoleSlug();
         $userEmail = trim((string) ($user->email ?: session('email')));
 
         $subject = $request->input('subject');
@@ -339,13 +370,11 @@ class CampaignController extends Controller
         // Dynamic Reply-To resolution:
         // For regular users, reply-to dynamically binds to current user's email ID (e.g. ben@b2bexportsllc.com).
         // Admins can optionally specify a custom reply-to if explicitly provided.
-        if ($userRole === 'admin') {
+        if ($user->isAdminRole()) {
             $replyTo = !empty($requestedReplyTo) ? $requestedReplyTo : config('pabbly.reply_to', 'support@b2bexportsllc.com');
         } else {
             $replyTo = !empty($userEmail) ? $userEmail : (!empty($requestedReplyTo) ? $requestedReplyTo : config('pabbly.reply_to', 'support@b2bexportsllc.com'));
         }
-        $recipientIds = $request->input('recipient_ids', []);
-        $recipientEmails = $request->input('recipient_emails', []);
         $attachments = $request->input('attachments', []);
         $scheduleTime = $request->input('scheduled_at');
         $templateId = $request->input('template_id');
@@ -730,6 +759,10 @@ class CampaignController extends Controller
             return response()->json(['error' => 'Unauthorized'], 401);
         }
 
+        if (!$user->can('campaign.reports')) {
+            return response()->json(['error' => 'Unauthorized. View Campaign Reports permission required.'], 403);
+        }
+
         $campaignExists = Campaign::where('id', $campaignId)->exists();
         if (!$campaignExists) {
             return response()->json(['error' => 'Campaign not found'], 404);
@@ -850,6 +883,10 @@ class CampaignController extends Controller
             return response()->json(['error' => 'Unauthorized'], 401);
         }
 
+        if (!$user->can('campaign.reports')) {
+            return response()->json(['error' => 'Unauthorized. View Campaign Reports permission required.'], 403);
+        }
+
         $campaign = Campaign::accessibleBy($user)->with(['user'])->find($campaignId);
         if (!$campaign) {
             return response()->json(['error' => 'Campaign not found or unauthorized'], 404);
@@ -900,7 +937,12 @@ class CampaignController extends Controller
         if (!$user) {
             return response()->json(['error' => 'Unauthenticated.'], 401);
         }
-        $role = $user->role;
+
+        if (!$user->can('campaign.create')) {
+            return response()->json(['error' => 'Unauthorized. Create Campaign permission required to access CRM recipients.'], 403);
+        }
+
+        $role = $user->isAdminRole() ? 'admin' : $user->effectiveRoleSlug();
         $username = $user->username;
 
         $type = $request->input('type', 'all');
@@ -1071,6 +1113,10 @@ class CampaignController extends Controller
             return response()->json([], 401);
         }
 
+        if (!$user->can('dashboard.view') && !$user->can('campaigns.view') && !$user->can('campaign.reports')) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
+
         $filterUserId = $request->input('user_id') ?: $request->input('team_member_id');
         $filterTeam = $request->input('team');
 
@@ -1098,6 +1144,10 @@ class CampaignController extends Controller
         $user = Auth::user() ?: User::find(session('user_id'));
         if (!$user) {
             return response()->json(['error' => 'Unauthorized'], 401);
+        }
+
+        if (!$user->can('team-campaigns.approve')) {
+            return response()->json(['error' => 'Unauthorized. Approve Team Campaigns permission required.'], 403);
         }
 
         $campaignId = $request->input('campaign_id');
@@ -1208,6 +1258,14 @@ class CampaignController extends Controller
      */
     public function downloadSampleCsv()
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user) {
+            return redirect()->route('login');
+        }
+        if (!$user->can('bulk-mail.view')) {
+            abort(403, 'Unauthorized. Bulk Email View permission required.');
+        }
+
         $csvContent = "Email,First Name,Last Name,Company,Title\n" .
             "john.doe@example.com,John,Doe,Acme Corporation,Procurement Manager\n" .
             "jane.smith@example.com,Jane,Smith,Global Logistics,Director of Operations\n" .
@@ -1226,6 +1284,14 @@ class CampaignController extends Controller
      */
     public function apiParseCsv(Request $request)
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user) {
+            return response()->json(['error' => 'Unauthorized'], 401);
+        }
+        if (!$user->can('bulk-mail.create')) {
+            return response()->json(['error' => 'Unauthorized. Bulk Email Compose permission required.'], 403);
+        }
+
         $request->validate([
             'file' => 'required|file|max:10240', // Max 10MB
         ]);
@@ -1315,6 +1381,14 @@ class CampaignController extends Controller
      */
     public function apiLeadPicklists(Request $request)
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user) {
+            return response()->json(['error' => 'Unauthorized'], 401);
+        }
+        if (!$user->can('campaign.create')) {
+            return response()->json(['error' => 'Unauthorized. Create Campaign permission required.'], 403);
+        }
+
         $forceRefresh = $request->boolean('refresh', false);
         $result = $this->sfService->getLeadPicklists($forceRefresh);
 
@@ -1326,6 +1400,14 @@ class CampaignController extends Controller
      */
     public function apiContactPicklists(Request $request)
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user) {
+            return response()->json(['error' => 'Unauthorized'], 401);
+        }
+        if (!$user->can('campaign.create')) {
+            return response()->json(['error' => 'Unauthorized. Create Campaign permission required.'], 403);
+        }
+
         $forceRefresh = $request->boolean('refresh', false);
         $result = $this->sfService->getContactPicklists($forceRefresh);
 

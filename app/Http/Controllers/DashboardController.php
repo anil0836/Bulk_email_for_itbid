@@ -18,6 +18,14 @@ class DashboardController extends Controller
      */
     public function index()
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user) {
+            return redirect()->route('login');
+        }
+        if (!$user->can('dashboard.view')) {
+            abort(403, 'Unauthorized. View Dashboard permission required.');
+        }
+
         return view('dashboard');
     }
 
@@ -30,9 +38,12 @@ class DashboardController extends Controller
         if (!$user) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
+        if (!$user->can('dashboard.view')) {
+            return response()->json(['error' => 'Unauthorized. View Dashboard permission required.'], 403);
+        }
 
         $userId = $user->id;
-        $role = $user->role;
+        $role = $user->isAdminRole() ? 'admin' : $user->effectiveRoleSlug();
 
         $teamService = app(\App\Services\TeamService::class);
         $managedTeams = $teamService->getManagedTeamsForUser($user);
@@ -311,7 +322,10 @@ class DashboardController extends Controller
         }
 
         $userId = $user->id;
-        $role = $user->role;
+        if (!$user->can('dashboard.view')) {
+            return response()->json(['error' => 'Unauthorized. View Dashboard permission required.'], 403);
+        }
+        $role = $user->isAdminRole() ? 'admin' : $user->effectiveRoleSlug();
 
         $statusType = $request->input('status', 'total');
         $startDate = $request->input('start_date');

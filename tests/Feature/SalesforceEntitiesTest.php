@@ -138,9 +138,9 @@ class SalesforceEntitiesTest extends TestCase
             'email' => $user->email,
         ];
 
-        $this->withSession($session)->get('/admin/salesforce-accounts')->assertRedirect(route('dashboard_view'));
-        $this->withSession($session)->get('/admin/salesforce-contacts')->assertRedirect(route('dashboard_view'));
-        $this->withSession($session)->get('/admin/salesforce-users')->assertRedirect(route('dashboard_view'));
+        $this->withSession($session)->get('/admin/salesforce-accounts')->assertStatus(403);
+        $this->withSession($session)->get('/admin/salesforce-contacts')->assertStatus(403);
+        $this->withSession($session)->get('/admin/salesforce-users')->assertStatus(403);
     }
 
     public function test_admin_can_access_admin_salesforce_views()

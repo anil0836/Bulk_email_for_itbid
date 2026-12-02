@@ -184,8 +184,7 @@ class EmailSuppressionManagementTest extends TestCase
             ])
             ->get('/admin/email-suppressions');
 
-        $response->assertRedirect(route('dashboard_view'));
-        $response->assertSessionHas('danger', 'Unauthorized access.');
+        $response->assertStatus(403);
 
         $jsonResponse = $this->actingAs($this->standardUser)
             ->withSession([

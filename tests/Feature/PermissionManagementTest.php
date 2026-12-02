@@ -146,20 +146,23 @@ class PermissionManagementTest extends TestCase
     }
 
     /**
-     * Test 5: Granular access control for /campaign/new with path notation (/campaign/new)
-     * and dot notation (campaign.new, campaign.create).
+     * Test 5: Granular access control for /campaign/new enforces canonical campaign.create
+     * independently and does not allow deprecated/bulk aliases to bypass it.
      */
     public function test_campaign_new_route_with_specific_permissions(): void
     {
         $employee = User::where('username', 'user')->first();
         $employeeRole = Role::where('name', 'Employee')->first();
 
-        // Revoke all bulk-mail permissions from Employee
+        // Revoke all bulk-mail & campaign permissions from Employee
         $employeeRole->revokePermissionTo([
             'bulk-mail',
             'bulk-mail.view',
             'bulk-mail.create',
             'bulk-mail.send',
+            'campaign.new',
+            '/campaign/new',
+            'campaign.create',
         ]);
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
@@ -169,33 +172,19 @@ class PermissionManagementTest extends TestCase
             ->get('/campaign/new');
         $resDenied->assertStatus(403);
 
-        // Case A: Give Employee specifically '/campaign/new' permission
-        $employeeRole->givePermissionTo('/campaign/new');
+        // Case A: Deprecated '/campaign/new' and 'campaign.new' aliases alone must NOT bypass canonical 'campaign.create'
+        $employeeRole->givePermissionTo(['/campaign/new', 'campaign.new']);
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
-        $resPath = $this->actingAs($employee)
+        $resAlias = $this->actingAs($employee)
             ->withSession(['user_id' => $employee->id, 'username' => $employee->username, 'role' => 'user'])
             ->get('/campaign/new');
-        $resPath->assertStatus(200);
+        $resAlias->assertStatus(403);
 
-        // Revoke '/campaign/new'
-        $employeeRole->revokePermissionTo('/campaign/new');
+        $employeeRole->revokePermissionTo(['/campaign/new', 'campaign.new']);
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
-        // Case B: Give Employee specifically 'campaign.new' permission
-        $employeeRole->givePermissionTo('campaign.new');
-        app()[PermissionRegistrar::class]->forgetCachedPermissions();
-
-        $resDot = $this->actingAs($employee)
-            ->withSession(['user_id' => $employee->id, 'username' => $employee->username, 'role' => 'user'])
-            ->get('/campaign/new');
-        $resDot->assertStatus(200);
-
-        // Revoke 'campaign.new'
-        $employeeRole->revokePermissionTo('campaign.new');
-        app()[PermissionRegistrar::class]->forgetCachedPermissions();
-
-        // Case C: Give Employee specifically 'campaign.create' permission
+        // Case B: Give Employee canonical 'campaign.create' permission -> granted 200 OK
         $employeeRole->givePermissionTo('campaign.create');
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
 

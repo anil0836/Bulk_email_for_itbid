@@ -30,10 +30,10 @@ class CampaignApprovalService
      */
     public function determineInitialApprovalState(User $creator): array
     {
-        $role = strtolower(trim((string)$creator->role));
+        $role = $creator->effectiveRoleSlug();
 
         // 1. Admin: Direct sending, no approval required
-        if ($role === 'admin') {
+        if ($creator->isAdminRole()) {
             return [
                 'status' => 'approved',
                 'approval_stage' => null,
@@ -200,23 +200,29 @@ class CampaignApprovalService
      */
     public function canApprove(Campaign $campaign, User $user): bool
     {
+        if (!$user->can('team-campaigns.approve')) {
+            return false;
+        }
+
+        $effectiveRole = $user->effectiveRoleSlug();
+
         // Creator cannot approve their own campaign unless they are an Admin
-        if ($campaign->user_id === $user->id && $user->role !== 'admin') {
+        if ($campaign->user_id === $user->id && !$user->isAdminRole()) {
             return false;
         }
 
         // Admin has global approval authority
-        if ($user->role === 'admin') {
+        if ($user->isAdminRole()) {
             return in_array($campaign->status, ['pending_line_manager', 'pending_manager', 'pending_approval']);
         }
 
         // User email approval awaiting Line Manager: ONLY the designated Line Manager can approve
         if ($campaign->status === 'pending_line_manager') {
-            $isLineManager = in_array($user->role, ['line_manager', 'purchase _manager', 'purchase_manager', 'lead_manager', 'assistant_manager'])
-                || str_contains((string)$user->role, 'line_manager')
+            $isLineManager = in_array($effectiveRole, ['line_manager', 'purchase _manager', 'purchase_manager', 'lead_manager', 'assistant_manager'])
+                || str_contains((string)$effectiveRole, 'line_manager')
                 || $user->isTeamManager();
 
-            if (!$isLineManager || $user->role === 'manager') {
+            if (!$isLineManager || $effectiveRole === 'manager') {
                 return false;
             }
             return (int)$user->id === (int)$campaign->current_approver_id
@@ -225,7 +231,7 @@ class CampaignApprovalService
 
         // Line Manager email approval awaiting Manager: ONLY the designated Manager can approve
         if ($campaign->status === 'pending_manager') {
-            if ($user->role !== 'manager') {
+            if ($effectiveRole !== 'manager') {
                 return false;
             }
             return (int)$user->id === (int)$campaign->current_approver_id
@@ -237,14 +243,14 @@ class CampaignApprovalService
             if (!empty($campaign->current_approver_id)) {
                 return (int)$user->id === (int)$campaign->current_approver_id;
             }
-            $isLineManager = in_array($user->role, ['line_manager', 'purchase _manager', 'purchase_manager', 'lead_manager', 'assistant_manager'])
-                || str_contains((string)$user->role, 'line_manager')
+            $isLineManager = in_array($effectiveRole, ['line_manager', 'purchase _manager', 'purchase_manager', 'lead_manager', 'assistant_manager'])
+                || str_contains((string)$effectiveRole, 'line_manager')
                 || $user->isTeamManager();
 
             if ($isLineManager && ((int)$user->id === (int)$campaign->line_manager_id || (int)$user->id === (int)$campaign->manager_user_id)) {
                 return true;
             }
-            if ($user->role === 'manager' && (int)$user->id === (int)$campaign->manager_user_id) {
+            if ($effectiveRole === 'manager' && (int)$user->id === (int)$campaign->manager_user_id) {
                 return true;
             }
         }

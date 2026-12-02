@@ -10,8 +10,7 @@
             <div class="d-flex align-items-center gap-2 mb-1">
                 <h1 class="h4 fw-bold text-zinc-900 mb-0">Global Email Suppressions</h1>
                 <span class="badge bg-danger-soft text-rose-700">
-                    <i class="bi bi-shield-x me-1"></i> {{ number_format($statistics['total_active'] ?? 0) }} Active
-                    Suppressed
+                    <i class="bi bi-shield-x me-1"></i> {{ number_format($statistics['total_active'] ?? 0) }} Active Suppressed
                 </span>
             </div>
             <p class="text-secondary small mb-0">
@@ -20,21 +19,27 @@
         </div>
 
         <div class="d-flex align-items-center gap-2 flex-wrap">
+            @can('email-suppressions.create')
             <button type="button" class="btn btn-danger btn-sm shadow-sm d-flex align-items-center gap-1.5"
                 data-bs-toggle="modal" data-bs-target="#manualSuppressModal">
                 <i class="bi bi-plus-circle"></i>
                 <span>Suppress Email</span>
             </button>
+            @endcan
+            @can('email-suppressions.import')
             <a href="{{ route('admin.suppressions.import') }}"
                 class="btn btn-outline-primary btn-sm shadow-sm d-flex align-items-center gap-1.5">
                 <i class="bi bi-file-earmark-arrow-up"></i>
                 <span>Import CSV</span>
             </a>
+            @endcan
+            @can('email-suppressions.view')
             <a href="{{ route('admin.suppressions.export') }}"
                 class="btn btn-outline-secondary btn-sm shadow-sm d-flex align-items-center gap-1.5">
                 <i class="bi bi-download"></i>
                 <span>Export CSV</span>
             </a>
+            @endcan
         </div>
     </div>
 
@@ -230,10 +235,14 @@
                         </td>
                         <td class="text-end pe-4">
                             @if($item->status === 'suppressed')
-                            <button type="button" class="btn btn-outline-success btn-xs"
-                                onclick="openResubscribeModal({{ $item->id }}, '{{ addslashes($item->email) }}')">
-                                <i class="bi bi-arrow-counterclockwise me-1"></i> Resubscribe
-                            </button>
+                                @can('email-suppressions.resubscribe')
+                                <button type="button" class="btn btn-outline-success btn-xs"
+                                    onclick="openResubscribeModal({{ $item->id }}, '{{ addslashes($item->email) }}')">
+                                    <i class="bi bi-arrow-counterclockwise me-1"></i> Resubscribe
+                                </button>
+                                @else
+                                <span class="badge bg-danger-subtle text-danger border" style="font-size: 0.7rem;">Suppressed</span>
+                                @endcan
                             @else
                             <span class="badge bg-light text-muted border" style="font-size: 0.7rem;">Allowed</span>
                             @endif
@@ -259,6 +268,7 @@
     </div>
 </div>
 
+@can('email-suppressions.create')
 <!-- Manual Suppress Modal -->
 <div class="modal fade" id="manualSuppressModal" tabindex="-1" aria-labelledby="manualSuppressModalTitle"
     aria-hidden="true">
@@ -308,7 +318,9 @@
         </div>
     </div>
 </div>
+@endcan
 
+@can('email-suppressions.resubscribe')
 <!-- Resubscribe Confirmation Modal -->
 <div class="modal fade" id="resubscribeModal" tabindex="-1" aria-labelledby="resubscribeModalTitle" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
@@ -348,13 +360,16 @@
         </div>
     </div>
 </div>
+@endcan
 
 <script>
     function openResubscribeModal(id, email) {
+    const modalEl = document.getElementById('resubscribeModal');
+    if (!modalEl) return;
     const form = document.getElementById('resubscribeForm');
     form.action = `/admin/email-suppressions/${id}/resubscribe`;
     document.getElementById('resubscribeEmailSpan').innerText = email;
-    const modal = new bootstrap.Modal(document.getElementById('resubscribeModal'));
+    const modal = new bootstrap.Modal(modalEl);
     modal.show();
 }
 </script>

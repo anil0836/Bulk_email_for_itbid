@@ -112,7 +112,7 @@ class SalesforceSfUserTest extends TestCase
             'email' => $user->email,
         ];
 
-        $this->withSession($session)->get('/admin/salesforce-sf-users')->assertRedirect(route('dashboard_view'));
+        $this->withSession($session)->get('/admin/salesforce-sf-users')->assertStatus(403);
     }
 
     public function test_admin_can_access_admin_sf_users_view()

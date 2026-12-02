@@ -25,6 +25,11 @@ class SimulatorController extends Controller
      */
     public function index()
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user || (!$user->can('bulk-mail.manage') && !$user->can('infrastructure.manage'))) {
+            abort(403, 'Unauthorized.');
+        }
+
         return view('simulator.index');
     }
 
@@ -36,6 +41,9 @@ class SimulatorController extends Controller
         $user = Auth::user() ?: User::find(session('user_id'));
         if (!$user) {
             return response()->json([], 401);
+        }
+        if (!$user->can('campaign.create')) {
+            return response()->json(['error' => 'Unauthorized'], 403);
         }
 
         if (!Schema::hasTable('salesforce_mock_records')) {
@@ -52,6 +60,11 @@ class SimulatorController extends Controller
      */
     public function apiSalesforceRecords(Request $request)
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user || (!$user->can('bulk-mail.manage') && !$user->can('infrastructure.manage'))) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
+
         if (!Schema::hasTable('salesforce_mock_records')) {
             return response()->json($request->isMethod('post') ? ['success' => false, 'error' => 'Mock records table not available.'] : []);
         }
@@ -88,6 +101,11 @@ class SimulatorController extends Controller
      */
     public function apiUpdateSalesforce(Request $request)
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user || (!$user->can('bulk-mail.manage') && !$user->can('infrastructure.manage'))) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
+
         $recordId = $request->input('id');
         $updates = $request->input('updates', []);
 
@@ -134,6 +152,11 @@ class SimulatorController extends Controller
      */
     public function apiInboundReply(Request $request)
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user || (!$user->can('bulk-mail.manage') && !$user->can('infrastructure.manage'))) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
+
         $campaignId = $request->input('campaign_id');
         $senderEmail = $request->input('email');
         $subject = $request->input('subject', 'Reply');
@@ -176,6 +199,11 @@ class SimulatorController extends Controller
      */
     public function apiClearCache()
     {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user || (!$user->can('bulk-mail.manage') && !$user->can('infrastructure.manage'))) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
+
         $this->sfService->clearAllCache();
         return response()->json(['success' => true, 'message' => 'Salesforce client cache cleared.']);
     }

@@ -166,24 +166,31 @@ class Campaign extends Model
             return $query->whereRaw('0 = 1');
         }
 
-        if ($localUser->role === 'admin') {
+        if ($localUser->isAdminRole()) {
             return $query;
         }
 
+        $effectiveRole = $localUser->effectiveRoleSlug();
         $teamService = app(\App\Services\TeamService::class);
         $managedTeams = $teamService->getManagedTeamsForUser($localUser);
         $subordinateIds = User::where('manager_id', $localUser->id)->pluck('id')->toArray();
 
         // Also check recursive subordinates if manager
-        if ($localUser->role === 'manager') {
-            $lineManagerIds = User::where('manager_id', $localUser->id)->where('role', 'line_manager')->pluck('id')->toArray();
+        if ($effectiveRole === 'manager') {
+            $lineManagerIds = User::where('manager_id', $localUser->id)
+                ->where(function ($q) {
+                    $q->where('role', 'line_manager')
+                      ->orWhereHas('roles', fn ($rq) => $rq->whereIn('name', ['Line Manager', 'line_manager']));
+                })
+                ->pluck('id')
+                ->toArray();
             if (!empty($lineManagerIds)) {
                 $subSubIds = User::whereIn('manager_id', $lineManagerIds)->pluck('id')->toArray();
                 $subordinateIds = array_unique(array_merge($subordinateIds, $subSubIds));
             }
         }
 
-        if (count($managedTeams) > 0 || count($subordinateIds) > 0 || in_array($localUser->role, ['manager', 'line_manager'])) {
+        if (count($managedTeams) > 0 || count($subordinateIds) > 0 || in_array($effectiveRole, ['manager', 'line_manager'], true)) {
             return $query->where(function ($q) use ($localUser, $managedTeams, $subordinateIds) {
                 $q->where('campaigns.user_id', $localUser->id)
                   ->orWhere('campaigns.manager_user_id', $localUser->id)

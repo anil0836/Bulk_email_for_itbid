@@ -50,9 +50,10 @@ class TeamManagerCampaignAccessTest extends TestCase
             'name' => 'Adriana Cowart',
             'email' => 'adriana@b2bexportsllc.com',
             'password' => Hash::make('secret123'),
-            'role' => 'user', // Local role is user, but is SF Team Manager!
+            'role' => 'user', // Local role is user, but is SF Team Manager with explicit team permissions
             'emp_id' => 'EMP_ADRIANA',
         ]);
+        $this->managerAdriana->givePermissionTo(['team-campaigns.view', 'team-campaigns.approve']);
 
         // Team Member Alice
         $this->memberAlice = User::create([

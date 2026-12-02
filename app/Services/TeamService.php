@@ -166,7 +166,7 @@ class TeamService
         }
 
         $localUser = $user instanceof User ? $user : User::find($user);
-        $role = $localUser ? $localUser->role : null;
+        $role = $localUser ? $localUser->effectiveRoleSlug() : null;
         $username = $localUser ? $localUser->username : (string) $user;
         $email = $localUser ? $localUser->email : (string) $user;
 
@@ -174,7 +174,7 @@ class TeamService
         $hasStdUsersTable = Schema::hasTable('salesforce_users');
 
         // Admin manages all teams
-        if ($role === 'admin') {
+        if ($localUser && $localUser->isAdminRole()) {
             if (!$hasSfUsersTable) {
                 return [];
             }
@@ -220,8 +220,8 @@ class TeamService
             }
         }
 
-        // 3. Check direct subordinates via local users table (if role === 'manager' or 'line_manager')
-        if ($localUser && in_array($localUser->role, ['manager', 'line_manager'])) {
+        // 3. Check direct subordinates via local users table (if effective role === 'manager' or 'line_manager')
+        if ($localUser && in_array($role, ['manager', 'line_manager'], true)) {
             $subordinateIds = User::where('manager_id', $localUser->id)->pluck('id')->toArray();
             
             // If manager, also check recursive subordinates (e.g. users under line managers)
@@ -261,7 +261,7 @@ class TeamService
         }
 
         $localUser = $user instanceof User ? $user : User::find($user);
-        if ($localUser && in_array($localUser->role, ['admin', 'manager', 'line_manager'])) {
+        if ($localUser && ($localUser->isAdminRole() || in_array($localUser->effectiveRoleSlug(), ['manager', 'line_manager'], true))) {
             return true;
         }
 
@@ -274,7 +274,7 @@ class TeamService
      */
     public function getTeamMembersForManager(User $user): Collection
     {
-        if ($user->role === 'admin') {
+        if ($user->isAdminRole()) {
             return User::whereIn('role', ['user', 'line_manager', 'manager'])->select('id', 'username', 'emp_id', 'email', 'name', 'role')->get();
         }
 
@@ -289,7 +289,7 @@ class TeamService
         // Direct and recursive subordinates
         $directSubordinateIds = User::where('manager_id', $user->id)->pluck('id')->toArray();
         $allSubordinateIds = $directSubordinateIds;
-        if ($user->role === 'manager' && !empty($directSubordinateIds)) {
+        if ($user->effectiveRoleSlug() === 'manager' && !empty($directSubordinateIds)) {
             $subSubIds = User::whereIn('manager_id', $directSubordinateIds)->pluck('id')->toArray();
             $allSubordinateIds = array_unique(array_merge($allSubordinateIds, $subSubIds));
         }
@@ -317,7 +317,7 @@ class TeamService
             return true;
         }
 
-        if ($manager->role === 'admin') {
+        if ($manager->isAdminRole()) {
             return true;
         }
 
@@ -326,7 +326,7 @@ class TeamService
         }
 
         // Support two-tier hierarchy: Manager -> Line Manager -> Employee
-        if ($manager->role === 'manager' && $member->manager_id) {
+        if ($manager->effectiveRoleSlug() === 'manager' && $member->manager_id) {
             $lineMgr = User::find($member->manager_id);
             if ($lineMgr && $lineMgr->manager_id === $manager->id) {
                 return true;

@@ -394,7 +394,7 @@ class LineManagerIntegrationTest extends TestCase
 
         // Attempt to access /admin/users
         $resUsers = $this->actingAsUser($lineManager)->get('/admin/users');
-        $resUsers->assertStatus(302); // Redirect to dashboard unauthorized
+        $resUsers->assertStatus(403); // Strictly Forbidden without users.manage permission
 
         // Attempt to call /api/admin/users
         $resApiUsers = $this->actingAsUser($lineManager)->getJson('/api/admin/users');

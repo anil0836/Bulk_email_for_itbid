@@ -40,46 +40,91 @@ class User extends Authenticatable
         ];
     }
 
+    /**
+     * Guard flag used when Spatie role assignment updates legacy role column directly.
+     */
+    public bool $skipRoleColumnSync = false;
+
+    /**
+     * Explicit guard for Spatie Role & Permission lookups.
+     */
+    protected string $guard_name = 'web';
+
     protected static function booted(): void
     {
         static::created(function (User $user) {
-            $user->syncSpatieRoleFromColumn();
+            if (!$user->skipRoleColumnSync) {
+                $user->syncSpatieRoleFromColumn();
+            }
         });
 
         static::saved(function (User $user) {
-            if ($user->wasChanged('role')) {
+            if (!$user->skipRoleColumnSync && $user->wasChanged('role')) {
                 $user->syncSpatieRoleFromColumn();
             }
         });
     }
 
     /**
-     * Map and synchronize legacy role column to Spatie roles.
-     * Maps 'user' or 'employee' to 'Employee', 'manager' to 'Manager', and 'admin' to 'Admin'.
+     * Map and synchronize legacy role column to Spatie roles using syncRoles
+     * so stale role assignments do not accumulate when changing roles.
      */
     public function syncSpatieRoleFromColumn(): void
     {
         try {
-            $role = strtolower(trim((string) $this->role));
-            $targetRole = match ($role) {
-                'admin' => 'Admin',
-                'manager' => 'Manager',
-                'line_manager' => 'Line Manager',
-                'user', 'employee' => 'Employee',
-                default => !empty($role) ? ucfirst($role) : 'Employee',
-            };
+            $roleObj = \App\Support\PermissionCatalog::findSpatieRole((string) $this->role);
 
-            $roleObj = \Spatie\Permission\Models\Role::where('name', $targetRole)->where('guard_name', 'web')->first();
-            if (!$roleObj && $role === 'line_manager') {
-                $roleObj = \Spatie\Permission\Models\Role::where('name', 'line_manager')->where('guard_name', 'web')->first();
-            }
-
-            if ($roleObj && !$this->hasRole($roleObj->name)) {
-                $this->assignRole($roleObj->name);
+            if ($roleObj) {
+                $currentRoles = $this->roles()->pluck('name')->all();
+                if ($currentRoles !== [$roleObj->name]) {
+                    $this->syncRoles([$roleObj->name]);
+                    $this->refreshPermissionState();
+                }
             }
         } catch (\Throwable $e) {
             // Ignore during early migrations or if permission tables are not ready
         }
+    }
+
+    /**
+     * Clear in-memory Spatie role/permission relation caches on the User instance.
+     */
+    public function refreshPermissionState(): self
+    {
+        $this->unsetRelation('roles');
+        $this->unsetRelation('permissions');
+
+        return $this;
+    }
+
+    /**
+     * Determine whether this user holds the privileged Admin role.
+     */
+    public function isAdminRole(): bool
+    {
+        if (method_exists($this, 'hasRole')) {
+            if ($this->roles->isNotEmpty() || $this->roles()->exists()) {
+                return $this->hasRole('Admin') || $this->hasRole('admin');
+            }
+        }
+
+        return strtolower(trim((string) $this->role)) === 'admin';
+    }
+
+    /**
+     * Resolve effective normalized legacy role ('admin', 'manager', 'line_manager', 'user', or custom slug).
+     */
+    public function effectiveRoleSlug(): string
+    {
+        $spatieRole = method_exists($this, 'getRoleNames')
+            ? $this->getRoleNames()->first()
+            : null;
+
+        if ($spatieRole !== null && $spatieRole !== '') {
+            return \App\Support\PermissionCatalog::toLegacyRoleColumn($spatieRole);
+        }
+
+        return \App\Support\PermissionCatalog::toLegacyRoleColumn((string) $this->role);
     }
 
     public function manager()

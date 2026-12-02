@@ -34,45 +34,9 @@
     <!-- Role Summary Cards -->
     <div class="col-12">
         <div class="row g-3" id="role-summary-cards">
-            <!-- Rendered dynamically by JS -->
-            <div class="col-md-4">
-                <div class="card border-0 shadow-sm h-100">
-                    <div class="card-body">
-                        <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="badge bg-danger-soft px-2.5 py-1.5 fw-semibold">Admin</span>
-                            <span class="badge bg-success-soft"><i class="bi bi-check-circle me-1"></i>Full Access</span>
-                        </div>
-                        <h6 class="fw-bold mb-1">Administrator</h6>
-                        <p class="text-muted small mb-2">Super-admin with all permissions including full user, infrastructure, and bulk email access.</p>
-                        <div class="small fw-semibold text-zinc-600">Bulk Mail: <span class="text-success fw-bold"><i class="bi bi-check-lg"></i> Enabled</span></div>
-                    </div>
-                </div>
-            </div>
-            <div class="col-md-4">
-                <div class="card border-0 shadow-sm h-100">
-                    <div class="card-body">
-                        <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="badge bg-success-soft px-2.5 py-1.5 fw-semibold">Manager</span>
-                            <span class="badge bg-primary-soft" id="manager-bulk-badge">Configurable</span>
-                        </div>
-                        <h6 class="fw-bold mb-1">Team Manager</h6>
-                        <p class="text-muted small mb-2">Approves team campaigns, supervises assigned direct reports, and manages team activities.</p>
-                        <div class="small fw-semibold text-zinc-600">Bulk Mail: <span id="manager-bulk-status" class="fw-bold">Checking...</span></div>
-                    </div>
-                </div>
-            </div>
-            <div class="col-md-4">
-                <div class="card border-0 shadow-sm h-100">
-                    <div class="card-body">
-                        <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="badge bg-secondary-soft px-2.5 py-1.5 fw-semibold">Employee</span>
-                            <span class="badge bg-primary-soft" id="employee-bulk-badge">Configurable</span>
-                        </div>
-                        <h6 class="fw-bold mb-1">Employee (Standard Sender)</h6>
-                        <p class="text-muted small mb-2">Mapped from standard user accounts. Sends campaigns and manages templates and signatures.</p>
-                        <div class="small fw-semibold text-zinc-600">Bulk Mail: <span id="employee-bulk-status" class="fw-bold">Checking...</span></div>
-                    </div>
-                </div>
+            <!-- Rendered dynamically by JS for every role (Admin, Manager, Line Manager, Employee, custom) -->
+            <div class="col-12 text-center py-3 text-muted small">
+                <span class="spinner-border spinner-border-sm text-primary me-1"></span> Loading role summaries...
             </div>
         </div>
     </div>
@@ -85,7 +49,7 @@
                     <h6 class="mb-0 fw-bold text-zinc-900">
                         <i class="bi bi-grid-3x3-gap-fill text-zinc-500 me-2"></i> Role & Permission Matrix
                     </h6>
-                    <small class="text-muted">Check or uncheck permissions to configure access per role. Bulk Mail access is not tied to any role and can be granted or revoked at will.</small>
+                    <small class="text-muted">Every module permission toggle operates independently. Granting Bulk Email does not grant Create Campaign or vice versa.</small>
                 </div>
                 <button type="button" class="btn btn-outline-secondary btn-xs" onclick="loadMatrixData()">
                     <i class="bi bi-arrow-clockwise me-1"></i> Refresh
@@ -95,8 +59,9 @@
                 <div class="table-responsive">
                     <table class="table table-hover align-middle mb-0" id="matrix-table">
                         <thead class="table-light">
+                            <tr id="matrix-module-row"></tr>
                             <tr id="matrix-header-row">
-                                <th class="ps-4 py-3" style="min-width: 160px;">Role</th>
+                                <th class="ps-4 py-3" style="min-width: 170px;">Role</th>
                                 <th class="text-center py-3">Loading Permissions...</th>
                                 <th class="text-end pe-4 py-3" style="min-width: 140px;">Save Changes</th>
                             </tr>
@@ -112,9 +77,9 @@
                     </table>
                 </div>
             </div>
-            <div class="card-footer bg-white py-3 px-4 border-top text-muted small d-flex justify-content-between align-items-center">
-                <span><i class="bi bi-info-circle me-1 text-primary"></i> Administrator role has implicit full bypass and maintains all permissions automatically.</span>
-                <span class="badge bg-light text-dark border"><i class="bi bi-shield-check text-success me-1"></i> Spatie Synced</span>
+            <div class="card-footer bg-white py-3 px-4 border-top text-muted small d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <span><i class="bi bi-info-circle me-1 text-primary"></i> Administrator role retains protected full access. Non-admin roles receive only explicitly enabled module permissions.</span>
+                <span class="badge bg-light text-dark border"><i class="bi bi-shield-check text-success me-1"></i> Spatie Synced &amp; Cache-Invalidated</span>
             </div>
         </div>
     </div>
@@ -125,9 +90,9 @@
             <div class="card-header bg-white py-3 px-4 d-flex justify-content-between align-items-center border-bottom">
                 <div>
                     <h6 class="mb-0 fw-bold text-zinc-900">
-                        <i class="bi bi-people-fill text-zinc-500 me-2"></i> User Role Assignments
+                        <i class="bi bi-people-fill text-zinc-500 me-2"></i> User Role Assignments &amp; Direct Overrides
                     </h6>
-                    <small class="text-muted">Synchronize each user record with their primary Spatie role (Admin, Manager, Employee). Changes take effect immediately.</small>
+                    <small class="text-muted">Synchronizes Spatie role and legacy role column atomically, and surfaces any direct user-level permission overrides.</small>
                 </div>
                 <span class="badge bg-secondary-soft" id="user-count-badge">0 Users</span>
             </div>
@@ -140,13 +105,14 @@
                                 <th class="py-3">Email Address</th>
                                 <th class="py-3">Current Spatie Role</th>
                                 <th class="py-3">Legacy Role Column</th>
-                                <th class="py-3" style="width: 260px;">Change Role</th>
-                                <th class="text-end pe-4 py-3" style="width: 140px;">Action</th>
+                                <th class="py-3">Direct Permissions</th>
+                                <th class="py-3" style="width: 240px;">Change Role</th>
+                                <th class="text-end pe-4 py-3" style="width: 190px;">Actions</th>
                             </tr>
                         </thead>
                         <tbody id="users-role-table-body">
                             <tr>
-                                <td colspan="6" class="text-center py-4 text-muted">
+                                <td colspan="7" class="text-center py-4 text-muted">
                                     <div class="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
                                     Loading user assignments...
                                 </td>
@@ -292,6 +258,40 @@
         </div>
     </div>
 </div>
+
+<!-- Modal: Direct User Permission Overrides -->
+<div class="modal fade" id="directPermissionsModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header py-3 px-4 border-bottom">
+                <h6 class="modal-title fw-bold text-zinc-900">
+                    <i class="bi bi-key me-1.5 text-warning"></i> Direct User Permissions: <span id="dp-modal-username"></span>
+                </h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body py-3 px-4">
+                <div class="alert alert-info py-2 px-3 small mb-3">
+                    Direct permissions apply in addition to role permissions. Clear all overrides so the user inherits strictly from their assigned role.
+                </div>
+                <input type="hidden" id="dp-modal-user-id" value="">
+                <div id="dp-modal-checkboxes" class="row g-2"></div>
+            </div>
+            <div class="modal-footer bg-light py-2 px-4 d-flex justify-content-between">
+                <button type="button" class="btn btn-outline-danger btn-sm" onclick="clearAllDirectPermissions()">
+                    <i class="bi bi-eraser me-1"></i> Clear All Overrides
+                </button>
+                <div class="d-flex gap-2">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-save-direct-perms" onclick="saveDirectPermissions()">
+                        <i class="bi bi-save me-1"></i> Save Direct Overrides
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="roles-toast-container" class="position-fixed top-0 end-0 p-3" style="z-index: 1090; max-width: 420px;"></div>
 @endsection
 
 @section('extra_scripts')
@@ -300,10 +300,25 @@
         roles: [],
         all_permissions: [],
         grouped_permissions: {},
+        module_groups: [],
+        protected_permissions: [],
         users: []
     };
 
     let matrixColumns = [];
+    let matrixMetaByPerm = {};
+
+    function showToast(type, message) {
+        const container = document.getElementById('roles-toast-container');
+        if (!container) return;
+        const alertClass = type === 'success' ? 'alert-success' : (type === 'warning' ? 'alert-warning' : 'alert-danger');
+        const el = document.createElement('div');
+        el.className = `alert ${alertClass} alert-dismissible fade show shadow-sm small mb-2`;
+        el.setAttribute('role', 'alert');
+        el.innerHTML = `${escapeHtml(message)}<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>`;
+        container.appendChild(el);
+        setTimeout(() => { if (el.parentNode) el.remove(); }, 5000);
+    }
 
     document.addEventListener('DOMContentLoaded', () => {
         loadMatrixData();
@@ -311,7 +326,13 @@
 
     function loadMatrixData() {
         fetch('{{ route("api.admin.roles_permissions") }}')
-            .then(res => res.json())
+            .then(async res => {
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(data.error || `HTTP ${res.status}`);
+                }
+                return data;
+            })
             .then(data => {
                 matrixData = data;
                 computeMatrixColumns();
@@ -323,100 +344,152 @@
             })
             .catch(err => {
                 console.error(err);
-                showToast('danger', 'Failed to load role and permission data.');
+                showToast('danger', 'Failed to load role and permission data: ' + err.message);
             });
     }
 
     function computeMatrixColumns() {
-        if (!matrixData.all_permissions || matrixData.all_permissions.length === 0) {
-            matrixColumns = [];
+        matrixMetaByPerm = {};
+        const ordered = [];
+        const seen = new Set();
+
+        (matrixData.module_groups || []).forEach(group => {
+            (group.permissions || []).forEach(meta => {
+                if ((matrixData.all_permissions || []).some(p => p.name === meta.name) && !seen.has(meta.name)) {
+                    ordered.push(meta.name);
+                    seen.add(meta.name);
+                    matrixMetaByPerm[meta.name] = {
+                        module: group.module,
+                        legacy: Boolean(group.legacy),
+                        label: meta.label,
+                        description: meta.description
+                    };
+                }
+            });
+        });
+
+        (matrixData.all_permissions || []).forEach(p => {
+            if (!seen.has(p.name)) {
+                ordered.push(p.name);
+                seen.add(p.name);
+                matrixMetaByPerm[p.name] = {
+                    module: 'Custom Permissions',
+                    legacy: false,
+                    label: p.name,
+                    description: 'Custom application permission'
+                };
+            }
+        });
+
+        matrixColumns = ordered;
+    }
+
+    function getRoleBadgeHtml(roleName) {
+        const lower = String(roleName || '').toLowerCase();
+        if (lower === 'admin') {
+            return '<span class="badge bg-danger-soft fw-semibold px-2 py-1"><i class="bi bi-shield-fill me-1"></i>Admin</span>';
+        }
+        if (lower === 'manager') {
+            return '<span class="badge bg-success-soft fw-semibold px-2 py-1"><i class="bi bi-person-workspace me-1"></i>Manager</span>';
+        }
+        if (lower === 'line_manager' || lower === 'line manager') {
+            return '<span class="badge bg-primary-soft fw-semibold px-2 py-1"><i class="bi bi-diagram-3 me-1"></i>Line Manager</span>';
+        }
+        if (lower === 'employee' || lower === 'user') {
+            return '<span class="badge bg-secondary-soft fw-semibold px-2 py-1"><i class="bi bi-person me-1"></i>Employee</span>';
+        }
+        return `<span class="badge bg-info-soft text-dark fw-semibold px-2 py-1"><i class="bi bi-tag me-1"></i>${escapeHtml(roleName)}</span>`;
+    }
+
+    function updateSummaryCards() {
+        const container = document.getElementById('role-summary-cards');
+        if (!container) return;
+
+        const roles = matrixData.roles || [];
+        if (roles.length === 0) {
+            container.innerHTML = '<div class="col-12 text-muted small">No roles available.</div>';
             return;
         }
 
-        const priorityOrder = [
-            'bulk-mail',
-            'bulk-mail.view',
-            'bulk-mail.create',
-            'bulk-mail.send',
-            'campaign.new',
-            '/campaign/new',
-            'campaign.create',
-            'bulk-mail.manage',
-            'team-campaigns.view',
-            'signatures.manage',
-            'templates.manage',
-            'inbound-replies.view',
-            'users.manage',
-            'infrastructure.manage',
-        ];
+        const totalPerms = (matrixData.all_permissions || []).length;
+        const colClass = roles.length >= 4 ? 'col-md-6 col-xl-3' : 'col-md-4';
 
-        const allNames = matrixData.all_permissions.map(p => p.name);
+        container.innerHTML = roles.map(role => {
+            const isAdmin = role.is_admin || String(role.name).toLowerCase() === 'admin';
+            const perms = isAdmin ? (matrixData.all_permissions || []).map(p => p.name) : (role.permissions || []).map(p => p.name);
+            const hasBulkView = isAdmin || perms.includes('bulk-mail.view');
+            const hasBulkCompose = isAdmin || perms.includes('bulk-mail.create');
+            const hasBulkSend = isAdmin || perms.includes('bulk-mail.send');
+            const hasCampaignCreate = isAdmin || perms.includes('campaign.create');
+            const displayName = role.display_name || role.name;
 
-        matrixColumns = allNames.sort((a, b) => {
-            const idxA = priorityOrder.indexOf(a);
-            const idxB = priorityOrder.indexOf(b);
-            if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-            if (idxA !== -1) return -1;
-            if (idxB !== -1) return 1;
-            return a.localeCompare(b);
-        });
+            return `<div class="${colClass}">
+                <div class="card border-0 shadow-sm h-100">
+                    <div class="card-body">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            ${getRoleBadgeHtml(role.name)}
+                            <span class="badge ${isAdmin ? 'bg-success-soft' : 'bg-light text-dark border'}">${perms.length} / ${totalPerms}</span>
+                        </div>
+                        <h6 class="fw-bold mb-1">${escapeHtml(displayName)}</h6>
+                        <div class="small text-zinc-600 mb-1">
+                            Bulk Email:
+                            <span class="${hasBulkView ? 'text-success fw-semibold' : 'text-muted'}">View ${hasBulkView ? '✓' : '✗'}</span> ·
+                            <span class="${hasBulkCompose ? 'text-success fw-semibold' : 'text-muted'}">Compose ${hasBulkCompose ? '✓' : '✗'}</span> ·
+                            <span class="${hasBulkSend ? 'text-success fw-semibold' : 'text-muted'}">Send ${hasBulkSend ? '✓' : '✗'}</span>
+                        </div>
+                        <div class="small text-zinc-600">
+                            Create Campaign:
+                            <span class="fw-semibold ${hasCampaignCreate ? 'text-indigo-700' : 'text-danger'}">${hasCampaignCreate ? 'Enabled' : 'Disabled'}</span>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+        }).join('');
     }
 
     function renderMatrixHeaders() {
+        const moduleRow = document.getElementById('matrix-module-row');
         const headerRow = document.getElementById('matrix-header-row');
         if (!headerRow) return;
 
-        let thHtml = `<th class="ps-4 py-3" style="min-width: 160px;">Role</th>`;
+        if (moduleRow) {
+            const spans = [];
+            matrixColumns.forEach(col => {
+                const mod = (matrixMetaByPerm[col] && matrixMetaByPerm[col].module) || 'Other';
+                const legacy = Boolean(matrixMetaByPerm[col] && matrixMetaByPerm[col].legacy);
+                if (spans.length === 0 || spans[spans.length - 1].module !== mod) {
+                    spans.push({ module: mod, legacy: legacy, count: 1 });
+                } else {
+                    spans[spans.length - 1].count++;
+                }
+            });
+
+            let modHtml = `<th class="ps-4 py-2 small text-muted border-end">Module</th>`;
+            spans.forEach(s => {
+                modHtml += `<th colspan="${s.count}" class="text-center py-2 small fw-semibold border-end ${s.legacy ? 'bg-warning-subtle text-warning-emphasis' : 'text-zinc-700'}">${escapeHtml(s.module)}</th>`;
+            });
+            modHtml += `<th class="py-2"></th>`;
+            moduleRow.innerHTML = modHtml;
+        }
+
+        let thHtml = `<th class="ps-4 py-3 border-end" style="min-width: 170px;">Role</th>`;
 
         matrixColumns.forEach(col => {
-            let label = col;
-            let sub = '';
-            let isHighlight = false;
-
-            if (col === 'bulk-mail') {
-                sub = '(All Bulk Access)';
-                isHighlight = true;
-            } else if (col === 'bulk-mail.view') {
-                sub = '(View Tool)';
-            } else if (col === 'bulk-mail.create') {
-                sub = '(Compose)';
-            } else if (col === 'bulk-mail.send') {
-                sub = '(Dispatch)';
-            } else if (col === 'campaign.new' || col === '/campaign/new') {
-                sub = '(New Campaign UI)';
-                isHighlight = true;
-            } else if (col === 'campaign.create') {
-                sub = '(Campaign Create)';
-            } else if (col === 'team-campaigns.view') {
-                sub = '(Team Approval)';
-            } else if (col === 'signatures.manage') {
-                sub = '(Signatures)';
-            } else if (col === 'templates.manage') {
-                sub = '(Templates)';
-            } else if (col === 'inbound-replies.view') {
-                sub = '(Inbound Replies)';
-            } else if (col === 'users.manage') {
-                sub = '(User Admin)';
-            } else if (col === 'infrastructure.manage') {
-                sub = '(Infrastructure)';
-            } else {
-                sub = '(Custom)';
-            }
-
-            const headerColor = isHighlight ? 'text-primary' : 'text-zinc-800';
+            const meta = matrixMetaByPerm[col] || {};
+            const sub = meta.label ? `(${meta.label})` : '';
+            const headerColor = meta.legacy ? 'text-warning-emphasis' : 'text-zinc-800';
 
             thHtml += `
-                <th class="py-3 text-center" style="min-width: 135px;" title="Permission: ${escapeHtml(col)}">
-                    <div class="fw-bold ${headerColor} text-truncate" style="font-size: 0.8rem;">
-                        ${(col.startsWith('/') || col.includes('campaign')) ? '<i class="bi bi-pencil-square me-1"></i>' : ''}
-                        ${escapeHtml(label)}
+                <th class="py-3 text-center border-end" style="min-width: 135px;" title="${escapeHtml(meta.description || col)}">
+                    <div class="fw-bold ${headerColor}" style="font-size: 0.78rem;">
+                        ${escapeHtml(col)}
                     </div>
-                    <div class="small text-muted" style="font-size: 0.68rem;">${sub}</div>
+                    <div class="small text-muted" style="font-size: 0.68rem;">${escapeHtml(sub)}</div>
                 </th>
             `;
         });
 
-        thHtml += `<th class="text-end pe-4 py-3" style="min-width: 140px;">Save Changes</th>`;
+        thHtml += `<th class="text-end pe-4 py-3" style="min-width: 120px;">Save Changes</th>`;
 
         headerRow.innerHTML = thHtml;
     }
@@ -434,40 +507,30 @@
 
         matrixData.roles.forEach(role => {
             const rolePermNames = (role.permissions || []).map(p => p.name);
-            const isAdmin = role.name === 'Admin';
-
-            let roleBadge = '';
-            if (role.name === 'Admin') {
-                roleBadge = '<span class="badge bg-danger-soft fw-semibold px-2 py-1"><i class="bi bi-shield-fill me-1"></i>Admin</span>';
-            } else if (role.name === 'Manager') {
-                roleBadge = '<span class="badge bg-success-soft fw-semibold px-2 py-1"><i class="bi bi-person-workspace me-1"></i>Manager</span>';
-            } else if (role.name === 'Employee') {
-                roleBadge = '<span class="badge bg-secondary-soft fw-semibold px-2 py-1"><i class="bi bi-person me-1"></i>Employee</span>';
-            } else {
-                roleBadge = `<span class="badge bg-primary-soft fw-semibold px-2 py-1">${escapeHtml(role.name)}</span>`;
-            }
+            const isAdmin = role.is_admin || String(role.name).toLowerCase() === 'admin';
+            const roleBadge = getRoleBadgeHtml(role.name);
 
             html += `<tr>
-                <td class="ps-4 py-3">
+                <td class="ps-4 py-3 border-end">
                     <div class="d-flex align-items-center gap-2">
                         ${roleBadge}
                     </div>
-                    <div class="small text-muted mt-0.5" style="font-size: 0.72rem;">Guard: ${role.guard_name}</div>
+                    <div class="small text-muted mt-0.5" style="font-size: 0.72rem;">Name: <code>${escapeHtml(role.name)}</code></div>
                 </td>`;
 
             matrixColumns.forEach(col => {
                 const isChecked = isAdmin || rolePermNames.includes(col);
-                const isHighlightCol = col.startsWith('bulk-mail') || col.includes('campaign');
-                const checkboxClass = isHighlightCol ? 'form-check-input border-primary' : 'form-check-input';
+                const meta = matrixMetaByPerm[col] || {};
+                const checkboxClass = meta.legacy ? 'form-check-input border-warning' : 'form-check-input border-primary';
                 const safeColId = col.replace(/[^a-zA-Z0-9]/g, '-');
 
-                html += `<td class="text-center py-3">
+                html += `<td class="text-center py-3 border-end ${meta.legacy ? 'bg-light' : ''}">
                     <div class="form-check form-switch d-inline-block">
-                        <input class="${checkboxClass}" 
-                               type="checkbox" 
-                               id="perm-${role.id}-${safeColId}" 
-                               data-role-id="${role.id}" 
-                               data-perm="${escapeHtml(col)}" 
+                        <input class="${checkboxClass}"
+                               type="checkbox"
+                               id="perm-${role.id}-${safeColId}"
+                               data-role-id="${role.id}"
+                               data-perm="${escapeHtml(col)}"
                                ${isChecked ? 'checked' : ''}
                                ${isAdmin ? 'disabled title="Admin role has full access automatically"' : ''}
                                onchange="onPermissionToggled(${role.id}, '${escapeHtml(col)}', this.checked)">
@@ -476,8 +539,8 @@
             });
 
             html += `<td class="text-end pe-4 py-3">
-                ${isAdmin ? 
-                    '<span class="badge bg-light text-muted border"><i class="bi bi-lock me-1"></i>Locked (All)</span>' : 
+                ${isAdmin ?
+                    '<span class="badge bg-light text-muted border"><i class="bi bi-lock me-1"></i>Protected (All)</span>' :
                     `<button class="btn btn-primary btn-xs" id="btn-save-role-${role.id}" onclick="saveRolePermissions(${role.id})">
                         <i class="bi bi-save me-1"></i> Save
                     </button>`
@@ -490,14 +553,18 @@
     }
 
     function onPermissionToggled(roleId, perm, checked) {
-        // If master 'bulk-mail' is checked, auto-check view/create/send for better UX
-        if (perm === 'bulk-mail' && checked) {
-            ['bulk-mail.view', 'bulk-mail.create', 'bulk-mail.send'].forEach(sub => {
-                const safeSub = sub.replace(/[^a-zA-Z0-9]/g, '-');
-                const el = document.getElementById(`perm-${roleId}-${safeSub}`);
-                if (el) el.checked = true;
-            });
-        }
+        // Strict toggle independence: changing one permission never modifies sibling checkboxes.
+    }
+
+    function restoreRoleCheckboxes(role) {
+        const persisted = (role.permissions || []).map(p => p.name);
+        matrixColumns.forEach(col => {
+            const safeColId = col.replace(/[^a-zA-Z0-9]/g, '-');
+            const el = document.getElementById(`perm-${role.id}-${safeColId}`);
+            if (el && !el.disabled) {
+                el.checked = persisted.includes(col);
+            }
+        });
     }
 
     function saveRolePermissions(roleId) {
@@ -511,7 +578,6 @@
             btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving...';
         }
 
-        // Collect all checked permissions for this role
         const selectedPermissions = [];
         matrixColumns.forEach(col => {
             const safeColId = col.replace(/[^a-zA-Z0-9]/g, '-');
@@ -529,28 +595,34 @@
             },
             body: JSON.stringify({ permissions: selectedPermissions })
         })
-        .then(res => res.json())
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || data.message || `Save failed (HTTP ${res.status})`);
+            }
+            return data;
+        })
         .then(res => {
             if (btn) {
                 btn.disabled = false;
                 btn.innerHTML = originalBtnText;
             }
-            if (res.success) {
-                showToast('success', res.message || `Permissions for ${role.name} updated!`);
-                role.permissions = selectedPermissions.map(p => ({ name: p }));
-                renderPermissionsCatalog();
-                updateSummaryCards();
-            } else {
-                showToast('danger', res.error || 'Failed to save permissions.');
-            }
+            role.permissions = (res.role && res.role.permissions)
+                ? res.role.permissions
+                : selectedPermissions.map(p => ({ name: p }));
+            restoreRoleCheckboxes(role);
+            renderPermissionsCatalog();
+            updateSummaryCards();
+            showToast('success', res.message || `Permissions for ${role.name} saved cleanly.`);
         })
         .catch(err => {
             if (btn) {
                 btn.disabled = false;
                 btn.innerHTML = originalBtnText;
             }
+            restoreRoleCheckboxes(role);
             console.error(err);
-            showToast('danger', 'An error occurred while saving permissions.');
+            showToast('danger', err.message || 'Failed to save permissions. Reverted to persisted state.');
         });
     }
 
@@ -568,16 +640,7 @@
             return;
         }
 
-        const corePerms = [
-            'bulk-mail',
-            'bulk-mail.view',
-            'bulk-mail.create',
-            'bulk-mail.send',
-            'bulk-mail.manage',
-            'users.manage',
-            'infrastructure.manage',
-        ];
-
+        const corePerms = matrixData.protected_permissions || [];
         let html = '';
 
         matrixColumns.forEach(col => {
@@ -585,45 +648,29 @@
             if (!permObj) return;
 
             const rolesWithPerm = matrixData.roles.filter(r => {
-                if (r.name === 'Admin') return true;
+                if (r.is_admin || String(r.name).toLowerCase() === 'admin') return true;
                 return (r.permissions || []).some(p => p.name === col);
             });
 
-            let categoryDesc = 'Application Tool';
-            let categoryBadge = '<span class="badge bg-secondary-soft me-1">Tool</span>';
+            const meta = matrixMetaByPerm[col] || {};
+            const categoryDesc = meta.description || 'Custom application permission';
+            const categoryBadge = meta.legacy
+                ? '<span class="badge bg-warning-subtle text-warning-emphasis me-1">Legacy Alias</span>'
+                : `<span class="badge bg-primary-soft me-1">${escapeHtml(meta.module || 'Custom')}</span>`;
 
-            if (col.startsWith('bulk-mail')) {
-                categoryDesc = 'Bulk Email Campaigns & Dispatch';
-                categoryBadge = '<span class="badge bg-primary-soft me-1">Bulk Mail</span>';
-            } else if (col === 'campaign.new' || col === '/campaign/new' || col.startsWith('campaign.')) {
-                categoryDesc = 'Direct route permission for /campaign/new creation view';
-                categoryBadge = '<span class="badge bg-success-soft me-1">Route / Campaign</span>';
-            } else if (col.includes('signatures') || col.includes('templates') || col.includes('replies')) {
-                categoryDesc = 'Messaging & Composer Resources';
-                categoryBadge = '<span class="badge bg-info-soft me-1">Resource</span>';
-            } else if (col.includes('manage') || col.includes('users') || col.includes('infrastructure')) {
-                categoryDesc = 'Administration & Security';
-                categoryBadge = '<span class="badge bg-danger-soft me-1">Admin</span>';
-            }
-
-            const rolesBadges = rolesWithPerm.map(r => {
-                if (r.name === 'Admin') return '<span class="badge bg-danger-soft me-1">Admin</span>';
-                if (r.name === 'Manager') return '<span class="badge bg-success-soft me-1">Manager</span>';
-                if (r.name === 'Employee') return '<span class="badge bg-secondary-soft me-1">Employee</span>';
-                return `<span class="badge bg-primary-soft me-1">${escapeHtml(r.name)}</span>`;
-            }).join('') || '<span class="text-muted small fst-italic">None</span>';
+            const rolesBadges = rolesWithPerm.map(r => getRoleBadgeHtml(r.name)).join(' ')
+                || '<span class="text-muted small fst-italic">None</span>';
 
             const isCore = corePerms.includes(col);
 
             html += `<tr>
                 <td class="ps-4 py-2.5">
                     <div class="d-flex align-items-center gap-1.5">
-                        <code class="fw-bold text-zinc-900">${escapeHtml(col)}</code>
-                        ${(col === 'campaign.new' || col === '/campaign/new') ? '<span class="badge bg-warning-soft text-amber-800" style="font-size:0.65rem;">New</span>' : ''}
+                        <code class="fw-bold ${meta.legacy ? 'text-warning-emphasis' : 'text-zinc-900'}">${escapeHtml(col)}</code>
                     </div>
                 </td>
                 <td class="py-2.5 small text-secondary">
-                    ${categoryBadge} ${categoryDesc}
+                    ${categoryBadge} ${escapeHtml(categoryDesc)}
                 </td>
                 <td class="py-2.5 small font-monospace text-muted">
                     ${escapeHtml(permObj.guard_name || 'web')}
@@ -632,7 +679,7 @@
                     ${rolesBadges}
                 </td>
                 <td class="text-end pe-4 py-2.5">
-                    ${isCore ? 
+                    ${isCore ?
                         '<span class="badge bg-light text-muted border small"><i class="bi bi-lock me-1"></i>Core</span>' :
                         `<button type="button" class="btn btn-outline-danger btn-xs" onclick="deletePermission(${permObj.id}, '${escapeHtml(col)}')">
                             <i class="bi bi-trash me-1"></i> Delete
@@ -661,11 +708,6 @@
 
         if (!name) return;
 
-        const selectedRoles = [];
-        document.querySelectorAll('input[name="role_grants"]:checked').forEach(cb => {
-            selectedRoles.push(cb.value);
-        });
-
         btn.disabled = true;
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Creating...';
 
@@ -675,31 +717,29 @@
                 'Content-Type': 'application/json',
                 'X-CSRF-TOKEN': '{{ csrf_token() }}'
             },
-            body: JSON.stringify({ 
-                name: name,
-                roles: selectedRoles
-            })
+            body: JSON.stringify({ name: name })
         })
-        .then(res => res.json())
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || data.message || `HTTP ${res.status}`);
+            }
+            return data;
+        })
         .then(res => {
             btn.disabled = false;
             btn.innerHTML = '<i class="bi bi-check-lg me-1"></i> Create Permission';
-
-            if (res.success) {
-                showToast('success', res.message || `Permission '${name}' created successfully.`);
-                input.value = '';
-                const modal = bootstrap.Modal.getInstance(document.getElementById('createPermissionModal'));
-                if (modal) modal.hide();
-                loadMatrixData();
-            } else {
-                showToast('danger', res.error || 'Failed to create permission.');
-            }
+            showToast('success', res.message || `Permission '${name}' created successfully.`);
+            input.value = '';
+            const modal = bootstrap.Modal.getInstance(document.getElementById('createPermissionModal'));
+            if (modal) modal.hide();
+            loadMatrixData();
         })
         .catch(err => {
             btn.disabled = false;
             btn.innerHTML = '<i class="bi bi-check-lg me-1"></i> Create Permission';
             console.error(err);
-            showToast('danger', 'An error occurred while creating permission.');
+            showToast('danger', err.message || 'Failed to create permission.');
         });
     }
 
@@ -715,18 +755,20 @@
                 'X-CSRF-TOKEN': '{{ csrf_token() }}'
             }
         })
-        .then(res => res.json())
-        .then(res => {
-            if (res.success) {
-                showToast('success', res.message || `Permission '${name}' deleted.`);
-                loadMatrixData();
-            } else {
-                showToast('danger', res.error || 'Failed to delete permission.');
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || data.message || `HTTP ${res.status}`);
             }
+            return data;
+        })
+        .then(res => {
+            showToast('success', res.message || `Permission '${name}' deleted.`);
+            loadMatrixData();
         })
         .catch(err => {
             console.error(err);
-            showToast('danger', 'An error occurred while deleting permission.');
+            showToast('danger', err.message || 'Failed to delete permission.');
         });
     }
 
@@ -750,57 +792,64 @@
         }
 
         if (matrixData.users.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-center py-4 text-muted">No users found.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">No users found.</td></tr>';
             return;
         }
 
         let html = '';
         matrixData.users.forEach(user => {
-            const currentRole = user.spatie_role || 'Employee';
-
-            let roleBadge = '';
-            if (currentRole === 'Admin') {
-                roleBadge = '<span class="badge bg-danger-soft"><i class="bi bi-shield-fill me-1"></i>Admin</span>';
-            } else if (currentRole === 'Manager') {
-                roleBadge = '<span class="badge bg-success-soft"><i class="bi bi-person-workspace me-1"></i>Manager</span>';
-            } else {
-                roleBadge = '<span class="badge bg-secondary-soft"><i class="bi bi-person me-1"></i>Employee</span>';
-            }
+            const currentRole = user.spatie_role || 'None';
+            const roleBadge = currentRole === 'None'
+                ? '<span class="badge bg-warning-subtle text-warning-emphasis">None Assigned</span>'
+                : getRoleBadgeHtml(currentRole);
 
             const initial = (user.username || '?').substring(0, 1).toUpperCase();
+            const directPerms = user.direct_permissions || [];
+            const directBadge = directPerms.length > 0
+                ? `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning" title="${escapeHtml(directPerms.join(', '))}">${directPerms.length} override(s)</span>`
+                : '<span class="badge bg-light text-muted border">None</span>';
 
-            // Build role options dropdown
+            const mismatchBadge = user.role_mismatch
+                ? '<span class="badge bg-danger-subtle text-danger ms-1" title="Legacy column and Spatie role differ">Mismatch</span>'
+                : '';
+
             let optionsHtml = '';
             matrixData.roles.forEach(r => {
                 const isSelected = r.name.toLowerCase() === currentRole.toLowerCase();
-                optionsHtml += `<option value="${r.name}" ${isSelected ? 'selected' : ''}>${r.name}</option>`;
+                optionsHtml += `<option value="${escapeHtml(r.name)}" ${isSelected ? 'selected' : ''}>${escapeHtml(r.display_name || r.name)}</option>`;
             });
 
             html += `<tr>
                 <td class="ps-4 py-3">
                     <div class="d-flex align-items-center">
-                        <div class="rounded-circle bg-zinc-100 text-zinc-700 fw-bold d-flex align-items-center justify-content-center me-2.5" 
+                        <div class="rounded-circle bg-zinc-100 text-zinc-700 fw-bold d-flex align-items-center justify-content-center me-2.5"
                              style="width: 32px; height: 32px; font-size: 0.8rem; border: 1px solid var(--border-color);">
                             ${initial}
                         </div>
                         <div>
-                            <div class="fw-semibold text-zinc-900">${user.username}</div>
-                            <div class="text-muted small" style="font-size: 0.75rem;">${user.name || user.username}</div>
+                            <div class="fw-semibold text-zinc-900">${escapeHtml(user.username)}</div>
+                            <div class="text-muted small" style="font-size: 0.75rem;">${escapeHtml(user.name || user.username)}</div>
                         </div>
                     </div>
                 </td>
-                <td class="py-3 text-zinc-600 font-monospace small">${user.email}</td>
-                <td class="py-3" id="user-role-badge-${user.id}">${roleBadge}</td>
-                <td class="py-3"><span class="badge bg-light text-muted border">${user.legacy_role}</span></td>
+                <td class="py-3 text-zinc-600 font-monospace small">${escapeHtml(user.email)}</td>
+                <td class="py-3" id="user-role-badge-${user.id}">${roleBadge}${mismatchBadge}</td>
+                <td class="py-3" id="user-legacy-role-${user.id}"><span class="badge bg-light text-muted border">${escapeHtml(user.legacy_role)}</span></td>
+                <td class="py-3" id="user-direct-perms-${user.id}">${directBadge}</td>
                 <td class="py-3">
                     <select class="form-select form-select-sm" id="user-role-select-${user.id}">
                         ${optionsHtml}
                     </select>
                 </td>
                 <td class="text-end pe-4 py-3">
-                    <button class="btn btn-outline-primary btn-xs" id="btn-assign-${user.id}" onclick="assignUserRole(${user.id})">
-                        <i class="bi bi-arrow-repeat me-1"></i> Update
-                    </button>
+                    <div class="d-flex justify-content-end gap-1">
+                        <button class="btn btn-outline-primary btn-xs" id="btn-assign-${user.id}" onclick="assignUserRole(${user.id})">
+                            <i class="bi bi-arrow-repeat me-1"></i> Update
+                        </button>
+                        <button class="btn btn-outline-secondary btn-xs" onclick="openDirectPermissionsModal(${user.id})" title="Manage direct user permissions">
+                            <i class="bi bi-key"></i>
+                        </button>
+                    </div>
                 </td>
             </tr>`;
         });
@@ -826,42 +875,103 @@
             },
             body: JSON.stringify({ role: chosenRole })
         })
-        .then(res => res.json())
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || data.message || `HTTP ${res.status}`);
+            }
+            return data;
+        })
         .then(res => {
             btn.disabled = false;
             btn.innerHTML = originalText;
+            showToast('success', res.message || 'User role updated successfully.');
 
-            if (res.success) {
-                showToast('success', res.message || 'User role updated successfully.');
-                
-                // Update badge in table
-                const badgeEl = document.getElementById(`user-role-badge-${userId}`);
-                if (badgeEl) {
-                    let newBadge = '';
-                    if (chosenRole === 'Admin') {
-                        newBadge = '<span class="badge bg-danger-soft"><i class="bi bi-shield-fill me-1"></i>Admin</span>';
-                    } else if (chosenRole === 'Manager') {
-                        newBadge = '<span class="badge bg-success-soft"><i class="bi bi-person-workspace me-1"></i>Manager</span>';
-                    } else {
-                        newBadge = '<span class="badge bg-secondary-soft"><i class="bi bi-person me-1"></i>Employee</span>';
-                    }
-                    badgeEl.innerHTML = newBadge;
-                }
-
-                // Update local memory
-                const userObj = matrixData.users.find(u => u.id === userId);
-                if (userObj) {
-                    userObj.spatie_role = chosenRole;
-                }
-            } else {
-                showToast('danger', res.error || 'Failed to update user role.');
+            const userObj = matrixData.users.find(u => u.id === userId);
+            if (userObj && res.user) {
+                userObj.spatie_role = res.user.spatie_role;
+                userObj.legacy_role = res.user.legacy_role;
+                userObj.role_mismatch = false;
             }
+            renderUserAssignments();
         })
         .catch(err => {
             btn.disabled = false;
             btn.innerHTML = originalText;
             console.error(err);
-            showToast('danger', 'An error occurred while updating user role.');
+            showToast('danger', err.message || 'Failed to update user role.');
+            renderUserAssignments();
+        });
+    }
+
+    function openDirectPermissionsModal(userId) {
+        const userObj = matrixData.users.find(u => u.id === userId);
+        if (!userObj) return;
+
+        document.getElementById('dp-modal-user-id').value = userId;
+        document.getElementById('dp-modal-username').textContent = `${userObj.username} (${userObj.display_role || userObj.spatie_role})`;
+        const currentDirect = userObj.direct_permissions || [];
+        const container = document.getElementById('dp-modal-checkboxes');
+
+        container.innerHTML = matrixColumns.map(col => {
+            const safeId = col.replace(/[^a-zA-Z0-9]/g, '-');
+            const checked = currentDirect.includes(col) ? 'checked' : '';
+            const meta = matrixMetaByPerm[col] || {};
+            return `<div class="col-md-6">
+                <div class="form-check p-2 border rounded">
+                    <input class="form-check-input dp-perm-checkbox ms-0 me-2" type="checkbox" value="${escapeHtml(col)}" id="dp-cb-${safeId}" ${checked}>
+                    <label class="form-check-label small" for="dp-cb-${safeId}">
+                        <code>${escapeHtml(col)}</code>
+                        <span class="text-muted d-block" style="font-size: 0.7rem;">${escapeHtml(meta.label || col)}</span>
+                    </label>
+                </div>
+            </div>`;
+        }).join('');
+
+        const modal = new bootstrap.Modal(document.getElementById('directPermissionsModal'));
+        modal.show();
+    }
+
+    function clearAllDirectPermissions() {
+        document.querySelectorAll('.dp-perm-checkbox').forEach(cb => cb.checked = false);
+    }
+
+    function saveDirectPermissions() {
+        const userId = parseInt(document.getElementById('dp-modal-user-id').value, 10);
+        const btn = document.getElementById('btn-save-direct-perms');
+        const selected = Array.from(document.querySelectorAll('.dp-perm-checkbox:checked')).map(cb => cb.value);
+
+        btn.disabled = true;
+        fetch(`/api/admin/users/${userId}/direct-permissions`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': '{{ csrf_token() }}'
+            },
+            body: JSON.stringify({ permissions: selected })
+        })
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || data.message || `HTTP ${res.status}`);
+            }
+            return data;
+        })
+        .then(res => {
+            btn.disabled = false;
+            const userObj = matrixData.users.find(u => u.id === userId);
+            if (userObj) {
+                userObj.direct_permissions = res.direct_permissions || [];
+                userObj.effective_permissions = res.effective_permissions || [];
+            }
+            renderUserAssignments();
+            const modal = bootstrap.Modal.getInstance(document.getElementById('directPermissionsModal'));
+            if (modal) modal.hide();
+            showToast('success', res.message || 'Direct user permissions saved.');
+        })
+        .catch(err => {
+            btn.disabled = false;
+            showToast('danger', err.message || 'Failed to save direct user permissions.');
         });
     }
 
@@ -884,26 +994,27 @@
             },
             body: JSON.stringify({ name: name })
         })
-        .then(res => res.json())
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || data.message || `HTTP ${res.status}`);
+            }
+            return data;
+        })
         .then(res => {
             btn.disabled = false;
             btn.innerHTML = '<i class="bi bi-check-lg me-1"></i> Create Role';
-
-            if (res.success) {
-                showToast('success', res.message || `Role ${name} created.`);
-                input.value = '';
-                const modal = bootstrap.Modal.getInstance(document.getElementById('createRoleModal'));
-                if (modal) modal.hide();
-                loadMatrixData();
-            } else {
-                showToast('danger', res.error || 'Failed to create role.');
-            }
+            showToast('success', res.message || `Role ${name} created.`);
+            input.value = '';
+            const modal = bootstrap.Modal.getInstance(document.getElementById('createRoleModal'));
+            if (modal) modal.hide();
+            loadMatrixData();
         })
         .catch(err => {
             btn.disabled = false;
             btn.innerHTML = '<i class="bi bi-check-lg me-1"></i> Create Role';
             console.error(err);
-            showToast('danger', 'An error occurred while creating role.');
+            showToast('danger', err.message || 'Failed to create role.');
         });
     }
 
@@ -915,15 +1026,20 @@
                 'X-CSRF-TOKEN': '{{ csrf_token() }}'
             }
         })
-        .then(res => res.json())
-        .then(res => {
-            if (res.success) {
-                showToast('success', 'Spatie permission cache has been flushed successfully.');
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || `HTTP ${res.status}`);
             }
+            return data;
+        })
+        .then(() => {
+            showToast('success', 'Spatie permission cache has been flushed successfully.');
+            loadMatrixData();
         })
         .catch(err => {
             console.error(err);
-            showToast('danger', 'Failed to flush permission cache.');
+            showToast('danger', err.message || 'Failed to flush permission cache.');
         });
     }
 </script>

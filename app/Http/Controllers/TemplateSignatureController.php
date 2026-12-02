@@ -22,8 +22,21 @@ class TemplateSignatureController extends Controller
         if (!$userId) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
+        $user = Auth::user() ?: User::find($userId);
+        if (!$user) {
+            return response()->json(['error' => 'Unauthorized'], 401);
+        }
 
         if ($request->isMethod('get')) {
+            if (
+                !$user->can('signatures.manage') &&
+                !$user->can('bulk-mail.view') &&
+                !$user->can('bulk-mail.create') &&
+                !$user->can('bulk-mail.send') &&
+                !$user->can('campaign.create')
+            ) {
+                return response()->json(['error' => 'Unauthorized'], 403);
+            }
             $signatures = UserSignature::where('user_id', $userId)
                 ->orderBy('is_default', 'desc')
                 ->orderBy('created_at', 'desc')
@@ -40,6 +53,9 @@ class TemplateSignatureController extends Controller
         }
 
         if ($request->isMethod('post')) {
+            if (!$user->can('signatures.manage')) {
+                return response()->json(['error' => 'Unauthorized. Manage Signatures permission required.'], 403);
+            }
             $name = $request->input('name');
             if (!$name) {
                 return response()->json(['error' => 'Name is required'], 400);
@@ -91,6 +107,10 @@ class TemplateSignatureController extends Controller
         if (!$userId) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
+        $user = Auth::user() ?: User::find($userId);
+        if (!$user || !$user->can('signatures.manage')) {
+            return response()->json(['error' => 'Unauthorized. Manage Signatures permission required.'], 403);
+        }
 
         UserSignature::where('id', $id)->where('user_id', $userId)->delete();
 
@@ -106,8 +126,21 @@ class TemplateSignatureController extends Controller
         if (!$userId) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
+        $user = Auth::user() ?: User::find($userId);
+        if (!$user) {
+            return response()->json(['error' => 'Unauthorized'], 401);
+        }
 
         if ($request->isMethod('get')) {
+            if (
+                !$user->can('templates.manage') &&
+                !$user->can('bulk-mail.view') &&
+                !$user->can('bulk-mail.create') &&
+                !$user->can('bulk-mail.send') &&
+                !$user->can('campaign.create')
+            ) {
+                return response()->json(['error' => 'Unauthorized'], 403);
+            }
             $templates = CampaignTemplate::where('user_id', $userId)
                 ->orderBy('is_default', 'desc')
                 ->orderBy('created_at', 'desc')
@@ -116,6 +149,9 @@ class TemplateSignatureController extends Controller
         }
 
         if ($request->isMethod('post')) {
+            if (!$user->can('templates.manage')) {
+                return response()->json(['error' => 'Unauthorized. Manage Templates permission required.'], 403);
+            }
             $name = $request->input('name');
             $subject = $request->input('subject');
             $body = $request->input('body');
@@ -153,6 +189,18 @@ class TemplateSignatureController extends Controller
         if (!$userId) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
+        $user = Auth::user() ?: User::find($userId);
+        if (
+            !$user || (
+                !$user->can('templates.manage') &&
+                !$user->can('bulk-mail.view') &&
+                !$user->can('bulk-mail.create') &&
+                !$user->can('bulk-mail.send') &&
+                !$user->can('campaign.create')
+            )
+        ) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
 
         $template = CampaignTemplate::where('id', $id)->where('user_id', $userId)->firstOrFail();
 
@@ -170,6 +218,10 @@ class TemplateSignatureController extends Controller
         $userId = session('user_id') ?: (Auth::check() ? Auth::id() : null);
         if (!$userId) {
             return response()->json(['error' => 'Unauthorized'], 401);
+        }
+        $user = Auth::user() ?: User::find($userId);
+        if (!$user || !$user->can('templates.manage')) {
+            return response()->json(['error' => 'Unauthorized. Manage Templates permission required.'], 403);
         }
 
         $template = CampaignTemplate::where('id', $id)->where('user_id', $userId)->firstOrFail();
@@ -200,6 +252,10 @@ class TemplateSignatureController extends Controller
         if (!$userId) {
             return response()->json(['error' => 'Unauthorized'], 401);
         }
+        $user = Auth::user() ?: User::find($userId);
+        if (!$user || !$user->can('templates.manage')) {
+            return response()->json(['error' => 'Unauthorized. Manage Templates permission required.'], 403);
+        }
 
         CampaignTemplate::where('id', $id)->where('user_id', $userId)->delete();
 
@@ -211,6 +267,19 @@ class TemplateSignatureController extends Controller
      */
     public function apiMergeFields(CampaignMergeFieldService $mergeFieldService)
     {
+        $userId = session('user_id') ?: (Auth::check() ? Auth::id() : null);
+        $user = Auth::user() ?: ($userId ? User::find($userId) : null);
+        if (
+            !$user || (
+                !$user->can('bulk-mail.view') &&
+                !$user->can('bulk-mail.create') &&
+                !$user->can('bulk-mail.send') &&
+                !$user->can('campaign.create')
+            )
+        ) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
+
         return response()->json([
             'success' => true,
             'fields' => $mergeFieldService->getAvailableMergeFields(),
@@ -227,6 +296,16 @@ class TemplateSignatureController extends Controller
             return response()->json(['error' => 'Unauthorized'], 401);
         }
         $user = Auth::user() ?: User::find($userId);
+        if (
+            !$user || (
+                !$user->can('bulk-mail.view') &&
+                !$user->can('bulk-mail.create') &&
+                !$user->can('bulk-mail.send') &&
+                !$user->can('campaign.create')
+            )
+        ) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
 
         $subject = (string)$request->input('subject', '');
         $body = (string)$request->input('body', '');
@@ -242,7 +321,7 @@ class TemplateSignatureController extends Controller
         }
 
         $sfRecord = null;
-        if ($recipientId) {
+        if ($recipientId && $user->can('campaign.create')) {
             $sfRecord = $sfService->getSalesforceRecord($recipientId);
             if (!$sfRecord) {
                 $sfRecord = $sfService->getSalesforceRecordByEmail($recipientId);
@@ -273,6 +352,36 @@ class TemplateSignatureController extends Controller
     }
 
     /**
+     * Active sending domains lookup for authorized email/campaign composers.
+     */
+    public function apiSendingDomains()
+    {
+        $userId = session('user_id') ?: (Auth::check() ? Auth::id() : null);
+        if (!$userId) {
+            return response()->json(['error' => 'Unauthorized'], 401);
+        }
+        $user = Auth::user() ?: User::find($userId);
+        if (
+            !$user || (
+                !$user->can('bulk-mail.view') &&
+                !$user->can('bulk-mail.create') &&
+                !$user->can('bulk-mail.send') &&
+                !$user->can('campaign.create') &&
+                !$user->can('infrastructure.manage')
+            )
+        ) {
+            return response()->json(['error' => 'Unauthorized'], 403);
+        }
+
+        $domains = DB::table('sending_domains as d')
+            ->leftJoin('servers as s', 'd.server_id', '=', 's.id')
+            ->select('d.id', 'd.domain_name', 'd.status', 'd.is_default', 's.name as server_name')
+            ->get();
+
+        return response()->json($domains);
+    }
+
+    /**
      * Current user assigned settings API.
      */
     public function apiUserAssignedSettings()
@@ -280,6 +389,17 @@ class TemplateSignatureController extends Controller
         $userId = session('user_id') ?: (Auth::check() ? Auth::id() : null);
         if (!$userId) {
             return response()->json(['error' => 'Unauthorized'], 401);
+        }
+        $user = Auth::user() ?: User::find($userId);
+        if (
+            !$user || (
+                !$user->can('bulk-mail.view') &&
+                !$user->can('bulk-mail.create') &&
+                !$user->can('bulk-mail.send') &&
+                !$user->can('campaign.create')
+            )
+        ) {
+            return response()->json(['error' => 'Unauthorized'], 403);
         }
 
         $row = DB::table('users as u')

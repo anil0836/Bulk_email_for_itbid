@@ -187,6 +187,15 @@
 
 @php
 $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs('campaign_bulk_view');
+$currentComposeUser = Auth::user() ?: \App\Models\User::find(session('user_id'));
+$canComposeBulk = $currentComposeUser && $currentComposeUser->can('bulk-mail.create');
+$canSendBulk = $currentComposeUser && $currentComposeUser->can('bulk-mail.send');
+$canCreateCampaignMode = $currentComposeUser && $currentComposeUser->can('campaign.create');
+$canValidateCurrentMode = $isPasteMode ? $canComposeBulk : $canCreateCampaignMode;
+$canSendCurrentMode = $isPasteMode ? $canSendBulk : $canCreateCampaignMode;
+$canManageTemplates = $currentComposeUser && $currentComposeUser->can('templates.manage');
+$canManageSignatures = $currentComposeUser && $currentComposeUser->can('signatures.manage');
+$isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
 @endphp
 
 @section('page_title', $isPasteMode ? 'Bulk Email (Raw List)' : 'Compose Bulk Campaign')
@@ -230,8 +239,9 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
                 </div>
 
                 <div class="tab-content" id="recipients-tab-content">
+                    @if(!$isPasteMode && $canCreateCampaignMode)
                     <!-- Tab 1: CRM Checklist -->
-                    <div class="tab-pane fade {{ $isPasteMode ? '' : 'show active' }}" id="crm-pane" role="tabpanel">
+                    <div class="tab-pane fade show active" id="crm-pane" role="tabpanel">
 
                         <!-- Filters Box -->
                         <div class="p-3 bg-zinc-50 rounded-3 mb-3"
@@ -481,16 +491,29 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
                         </div>
                     </div>
 
+                    @endif
+
+                    @if($isPasteMode)
                     <!-- Tab 2: Paste Email List & CSV Upload -->
-                    <div class="tab-pane fade {{ $isPasteMode ? 'show active' : '' }}" id="paste-pane" role="tabpanel">
+                    <div class="tab-pane fade show active" id="paste-pane" role="tabpanel">
+                        @if(!$canComposeBulk)
+                        <div class="alert alert-warning d-flex align-items-center justify-content-between py-2 px-3 mb-3 small">
+                            <div>
+                                <i class="bi bi-lock-fill me-1"></i>
+                                <strong>View-Only Access:</strong> <code>Bulk Email Compose</code> permission is required to upload CSV files, paste recipient lists, or validate bulk batches.
+                            </div>
+                            <a href="{{ route('campaign.sample_csv') }}" class="btn btn-outline-secondary btn-xs">
+                                <i class="bi bi-download me-1"></i> Sample CSV
+                            </a>
+                        </div>
+                        @endif
                         <!-- CSV File Upload Dropzone Card -->
-                        <div class="p-3 mb-3 bg-zinc-50 rounded-3"
+                        <div class="p-3 mb-3 bg-zinc-50 rounded-3 {{ !$canComposeBulk ? 'opacity-50 pe-none' : '' }}"
                             style="background-color: #fafafa; border: 1px solid var(--border-color); border-radius: var(--radius-card);">
                             <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
                                 <div class="d-flex align-items-center gap-2">
                                     <span class="fw-semibold text-zinc-900" style="font-size: 0.82rem;">
-                                        <i class="bi bi-file-earmark-spreadsheet-fill text-indigo-600 me-1"></i> Upload
-                                        Recipient CSV / Text File
+                                        <i class="bi bi-file-earmark-spreadsheet-fill text-indigo-600 me-1"></i> Upload Recipient CSV / Text File
                                     </span>
                                     <span class="badge bg-white text-zinc-600 border" style="font-size: 0.7rem;">.csv,
                                         .txt, .tsv</span>
@@ -594,9 +617,10 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
                         <div>
                             <textarea class="form-control font-monospace" id="pasted-emails" rows="6"
                                 placeholder="john.doe@company.com&#10;jane.smith@partner.net&#10;david@leads.com"
-                                style="font-size: 0.82rem; line-height: 1.5;" oninput="updatePastedCount()"></textarea>
+                                style="font-size: 0.82rem; line-height: 1.5;" oninput="updatePastedCount()" {{ !$canComposeBulk ? 'disabled' : '' }}></textarea>
                         </div>
                     </div>
+                    @endif
                 </div>
             </div>
         </div>
@@ -630,6 +654,7 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
                                     onclick="previewSelectedTemplate()" title="Preview Template" disabled>
                                     <i class="bi bi-eye"></i>
                                 </button>
+                                @if($canManageTemplates)
                                 <button type="button" class="btn btn-outline-secondary" id="btn-edit-template"
                                     onclick="openEditTemplateModal()" title="Edit Template" disabled>
                                     <i class="bi bi-pencil"></i>
@@ -638,8 +663,10 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
                                     onclick="deleteSelectedTemplate()" title="Delete Template" disabled>
                                     <i class="bi bi-trash"></i>
                                 </button>
+                                @endif
                             </div>
                         </div>
+                        @if($canManageTemplates)
                         <div class="col-md-5 d-flex gap-2">
                             <button type="button" class="btn btn-outline-primary w-50"
                                 onclick="openCreateTemplateModal()">
@@ -650,6 +677,7 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
                                 <i class="bi bi-bookmark-plus me-1"></i> Save Current
                             </button>
                         </div>
+                        @endif
                     </div>
 
                     <!-- Subject & Attachments Row -->
@@ -676,7 +704,7 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
 
                     <!-- Sender Info Row (Visible only to Admin) -->
                     <div
-                        class="row g-3 mb-3 {{ (session('role', Auth::user()->role ?? '') !== 'admin') ? 'd-none' : '' }}">
+                        class="row g-3 mb-3 {{ !$isAdminUser ? 'd-none' : '' }}">
                         <div class="col-md-6">
                             <label for="reply-to" class="form-label mb-1 fw-semibold text-zinc-700"
                                 style="font-size: 0.8rem;">
@@ -893,10 +921,12 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
                                     style="font-size: 0.8rem;">
                                     <i class="bi bi-pen me-1 text-primary"></i> Email Signature
                                 </label>
+                                @if($canManageSignatures)
                                 <a href="{{ route('signatures.index') }}" target="_blank"
                                     class="text-decoration-none text-primary" style="font-size: 0.75rem;">
                                     <i class="bi bi-gear me-1"></i> Manage Signatures
                                 </a>
+                                @endif
                             </div>
                             <div class="input-group">
                                 <select id="signature-select" class="form-select"
@@ -977,15 +1007,14 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
                         <button type="button" class="btn btn-outline-primary" onclick="openLivePreviewModal()">
                             <i class="bi bi-eye-fill me-1"></i> Preview Email
                         </button>
-                        @if(auth()->user()->can('bulk-mail.send') || auth()->user()->can('bulk-mail') ||
-                        auth()->user()->can('campaign.create') || auth()->user()->can('bulk-mail.create'))
+                        @if($canValidateCurrentMode)
                         <button type="button" class="btn btn-primary" onclick="runPreSendValidation()">
-                            <i class="bi bi-shield-check me-1"></i> Verify & Dispatch
+                            <i class="bi bi-shield-check me-1"></i> {{ $canSendCurrentMode ? 'Verify & Dispatch' : 'Verify Recipients' }}
                         </button>
                         @else
                         <button type="button" class="btn btn-secondary" disabled
-                            title="You do not have permission to dispatch bulk campaigns.">
-                            <i class="bi bi-shield-lock me-1"></i> Dispatch Restricted
+                            title="You do not have permission to compose or validate recipients in this mode.">
+                            <i class="bi bi-shield-lock me-1"></i> Compose Restricted
                         </button>
                         @endif
                     </div>
@@ -1076,13 +1105,13 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
                 <!-- Final send actions -->
                 <div class="d-flex justify-content-end gap-2 align-items-center pt-2.5 border-top">
                     <button class="btn btn-outline-secondary btn-sm" onclick="hideValidationSummary()">Cancel</button>
-                    @if(auth()->user()->can('bulk-mail.send') || auth()->user()->can('bulk-mail') ||
-                    auth()->user()->can('campaign.create') || auth()->user()->can('bulk-mail.create'))
+                    @if($canSendCurrentMode)
                     <button class="btn btn-primary btn-sm" id="btn-submit-send" onclick="submitCampaign()">
                         <i class="bi bi-send-fill"></i> Confirm Dispatch
                     </button>
                     @else
-                    <button class="btn btn-secondary btn-sm" disabled>
+                    <button class="btn btn-secondary btn-sm" disabled
+                        title="Send permission is required to dispatch.">
                         <i class="bi bi-shield-lock"></i> Dispatch Restricted
                     </button>
                     @endif
@@ -1328,10 +1357,12 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
             </div>
             <div class="modal-footer border-top pt-3">
                 <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+                @if($canValidateCurrentMode)
                 <button type="button" class="btn btn-primary btn-sm px-4"
                     onclick="bootstrap.Modal.getInstance(document.getElementById('campaignPreviewModal')).hide(); runPreSendValidation();">
-                    <i class="bi bi-shield-check me-1"></i> Proceed to Verify & Dispatch
+                    <i class="bi bi-shield-check me-1"></i> {{ $canSendCurrentMode ? 'Proceed to Verify & Dispatch' : 'Proceed to Verify Recipients' }}
                 </button>
+                @endif
             </div>
         </div>
     </div>
@@ -1856,7 +1887,7 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
     }
 
     function loadSendingDomains() {
-        fetch('/api/admin/domains')
+        fetch('/api/sending-domains')
             .then(res => res.json())
             .then(domains => {
                 const select = document.getElementById('sending-domain');
@@ -2474,7 +2505,9 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
     }
 
     function runPreSendValidation() {
-        let payload = {};
+        let payload = {
+            source_mode: @json($isPasteMode ? 'bulk' : 'crm')
+        };
 
         if (recipientMethod === 'crm') {
             if (selectedRecords.size === 0) {
@@ -2486,7 +2519,8 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
             payload.selected_regions = Array.from(document.querySelectorAll('.filter-region-checkbox:checked')).map(cb => cb.value);
             payload.selected_countries = Array.from(document.querySelectorAll('.filter-country-checkbox:checked')).map(cb => cb.value);
         } else {
-            const pastedText = document.getElementById('pasted-emails').value;
+            const pastedEl = document.getElementById('pasted-emails');
+            const pastedText = pastedEl ? pastedEl.value : '';
             const emails = pastedText.split(/[\n,]+/).map(e => e.trim()).filter(e => e.length > 0);
             if (emails.length === 0) {
                 alert("Please paste email addresses first.");
@@ -2500,8 +2534,12 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         })
-        .then(res => res.json())
-        .then(data => {
+        .then(async res => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert(data.error || `Authorization or validation error (HTTP ${res.status}).`);
+                return;
+            }
             document.getElementById('sum-selected').innerText = data.total_selected;
             document.getElementById('sum-approved').innerText = data.total_approved;
             document.getElementById('sum-blocked').innerText = data.total_blocked;
@@ -2609,6 +2647,7 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
         if (attachedRawFiles.length > 0) {
             const formData = new FormData();
             formData.append('subject', subject);
+            formData.append('source_mode', @json($isPasteMode ? 'bulk' : 'crm'));
             formData.append('sending_domain', sending_domain);
             formData.append('from_address', from_address);
             formData.append('reply_to', reply_to);
@@ -2649,6 +2688,7 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
             reqHeaders['Content-Type'] = 'application/json';
             const payload = {
                 subject,
+                source_mode: @json($isPasteMode ? 'bulk' : 'crm'),
                 sending_domain,
                 from_address,
                 reply_to,
@@ -3285,17 +3325,18 @@ $isPasteMode = ($mode ?? request('mode', '')) === 'paste' || request()->routeIs(
 
     window.onload = function() {
         loadSendingDomains();
+        @if(!$isPasteMode && $canCreateCampaignMode)
         loadRecipients();
         loadLeadPicklists();
         loadContactPicklists();
+        @endif
         loadTemplates();
         loadSignatures();
 
         if (recipientMethod === 'paste') {
             updatePastedCount();
+            initCsvDropzone();
         }
-
-        initCsvDropzone();
 
         // Prevent closing of bootstrap dropdowns when clicking checkboxes inside them
         document.querySelectorAll('.dropdown-menu').forEach(menu => {

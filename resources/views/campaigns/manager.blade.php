@@ -98,7 +98,8 @@
 <script>
     let rejectModalInstance = null;
     const currentUserId = {{ (int)(Auth::id() ?: session('user_id', 0)) }};
-    const currentUserRole = "{{ Auth::user() ? Auth::user()->role : (session('role') ?? 'user') }}";
+    const currentUserRole = @json(Auth::user()?->isAdminRole() ? 'admin' : (Auth::user()?->effectiveRoleSlug() ?? session('role', 'user')));
+    const hasApprovePermission = @json(auth()->user()?->can('team-campaigns.approve') ?? false);
 
     function loadTeamMembers() {
         fetch('/api/manager/team-members')
@@ -153,15 +154,15 @@
                     const isPendingLegacy = (c.status === 'pending_approval');
                     const isPending = isPendingLine || isPendingMgr || isPendingLegacy;
 
-                    // Determine if current user can approve/reject
+                    // Determine if current user has approval permission and hierarchy authority
                     let canApprove = false;
-                    if (currentUserRole === 'admin') {
+                    if (hasApprovePermission && currentUserRole === 'admin') {
                         canApprove = isPending;
-                    } else if (isPendingLine && currentUserRole === 'line_manager') {
+                    } else if (hasApprovePermission && isPendingLine && currentUserRole === 'line_manager') {
                         canApprove = (c.current_approver_id == currentUserId || c.line_manager_id == currentUserId);
-                    } else if (isPendingMgr && currentUserRole === 'manager') {
+                    } else if (hasApprovePermission && isPendingMgr && currentUserRole === 'manager') {
                         canApprove = (c.current_approver_id == currentUserId || c.manager_user_id == currentUserId);
-                    } else if (isPendingLegacy) {
+                    } else if (hasApprovePermission && isPendingLegacy) {
                         if (c.current_approver_id) {
                             canApprove = (c.current_approver_id == currentUserId);
                         } else if (currentUserRole === 'line_manager') {

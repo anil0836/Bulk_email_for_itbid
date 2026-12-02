@@ -15,8 +15,8 @@ class CheckAppAuth
      */
     public function handle(Request $request, Closure $next, ...$roles): Response
     {
-        // Check session or Auth
-        $userId = session('user_id') ?: (Auth::check() ? Auth::id() : null);
+        // Check Auth or session
+        $userId = Auth::check() ? Auth::id() : session('user_id');
 
         if (!$userId) {
             if ($request->expectsJson() || $request->is('api/*')) {
@@ -25,12 +25,15 @@ class CheckAppAuth
             return redirect()->route('login');
         }
 
-        $user = Auth::user() ?: User::find($userId);
+        // Always reload fresh user, roles, and direct permissions from DB so RBAC edits take effect immediately
+        $user = User::with(['roles', 'permissions'])->find($userId);
         if (!$user) {
             session()->flush();
             Auth::logout();
             return redirect()->route('login');
         }
+
+        $user->refreshPermissionState();
 
         if ($user->is_blocked) {
             session()->flush();
@@ -41,51 +44,59 @@ class CheckAppAuth
             return redirect()->route('login')->with('danger', 'Your account has been blocked. Please contact the administrator.');
         }
 
+        $effectiveRoleSlug = method_exists($user, 'effectiveRoleSlug')
+            ? $user->effectiveRoleSlug()
+            : (string) $user->role;
+
         // Sync session details
         session([
             'user_id' => $user->id,
             'username' => $user->username,
-            'role' => $user->role,
+            'role' => $effectiveRoleSlug,
             'email' => $user->email,
         ]);
 
-        if (!Auth::check()) {
+        if (!Auth::check() || Auth::id() !== $user->id) {
             Auth::login($user);
+        } else {
+            Auth::setUser($user);
         }
 
-        // Role check if specified
+        // Role check if explicitly specified
         if (!empty($roles)) {
-            $allowedRoles = is_array($roles) ? $roles : explode(',', $roles);
-            
-            $hasAccess = in_array($user->role, $allowedRoles);
+            $allowedRoles = array_map(fn ($r) => strtolower(trim((string) $r)), is_array($roles) ? $roles : explode(',', (string) $roles));
+            $hasAccess = false;
 
-            if (!$hasAccess && method_exists($user, 'hasRole')) {
+            if ($user->isAdminRole() && in_array('admin', $allowedRoles, true)) {
+                $hasAccess = true;
+            } elseif (method_exists($user, 'hasRole') && $user->roles->isNotEmpty()) {
+                $spatieVariants = [];
                 foreach ($allowedRoles as $roleToCheck) {
-                    $normalized = strtolower(trim($roleToCheck));
-                    $spatieVariants = match($normalized) {
-                        'admin' => ['Admin', 'admin'],
-                        'manager' => ['Manager', 'manager'],
-                        'line_manager' => ['Line Manager', 'line_manager', 'Line_manager'],
-                        'user', 'employee' => ['Employee', 'employee', 'User', 'user'],
-                        default => [ucfirst($normalized), $normalized],
-                    };
-
-                    if ($user->hasAnyRole($spatieVariants)) {
-                        $hasAccess = true;
-                        break;
+                    $spatieVariants[] = $roleToCheck;
+                    if ($roleToCheck === 'admin') {
+                        $spatieVariants[] = 'Admin';
+                    } elseif ($roleToCheck === 'manager') {
+                        $spatieVariants[] = 'Manager';
+                    } elseif ($roleToCheck === 'line_manager') {
+                        $spatieVariants[] = 'Line Manager';
+                        $spatieVariants[] = 'line_manager';
+                    } elseif (in_array($roleToCheck, ['user', 'employee'], true)) {
+                        $spatieVariants[] = 'Employee';
                     }
                 }
+                if ($user->hasAnyRole(array_unique($spatieVariants))) {
+                    $hasAccess = true;
+                }
+            } else {
+                // Fallback only when no Spatie roles exist (unseeded isolated tests)
+                $hasAccess = in_array(strtolower(trim((string) $user->role)), $allowedRoles, true);
             }
 
             if (!$hasAccess) {
-                // If manager role is allowed, check if the user is a team manager
-                if (in_array('manager', $allowedRoles) && $user->isTeamManager()) {
-                    return $next($request);
-                }
                 if ($request->expectsJson() || $request->is('api/*')) {
                     return response()->json(['error' => 'Unauthorized access.'], 403);
                 }
-                return redirect()->route('dashboard_view')->with('danger', 'Unauthorized access.');
+                abort(403, 'Unauthorized access.');
             }
         }
 

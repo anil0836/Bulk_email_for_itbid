@@ -14,7 +14,12 @@ class SignatureController extends Controller
     public function index(Request $request)
     {
         $userId = session('user_id') ?: Auth::id();
-        $signatures = UserSignature::where('user_id', $userId)
+        $user = Auth::user() ?: ($userId ? \App\Models\User::find($userId) : null);
+        if (!$user || !$user->can('signatures.manage')) {
+            abort(403, 'Unauthorized. Manage Signatures permission required.');
+        }
+
+        $signatures = UserSignature::where('user_id', $user->id)
             ->orderBy('is_default', 'desc')
             ->orderBy('created_at', 'desc')
             ->get();
@@ -30,6 +35,12 @@ class SignatureController extends Controller
         $userId = session('user_id') ?: Auth::id();
         if (!$userId) {
             return response()->json(['error' => 'Unauthorized'], 401);
+        }
+        $user = Auth::user() ?: \App\Models\User::find($userId);
+        if (!$user || !$user->can('signatures.manage')) {
+            return $request->expectsJson()
+                ? response()->json(['error' => 'Unauthorized. Manage Signatures permission required.'], 403)
+                : abort(403, 'Unauthorized. Manage Signatures permission required.');
         }
 
         $validated = $request->validate([
@@ -91,6 +102,11 @@ class SignatureController extends Controller
     public function show(int $id)
     {
         $userId = session('user_id') ?: Auth::id();
+        $user = Auth::user() ?: ($userId ? \App\Models\User::find($userId) : null);
+        if (!$user || !$user->can('signatures.manage')) {
+            return response()->json(['error' => 'Unauthorized. Manage Signatures permission required.'], 403);
+        }
+
         $signature = UserSignature::where('id', $id)
             ->where('user_id', $userId)
             ->firstOrFail();
@@ -110,6 +126,13 @@ class SignatureController extends Controller
     public function update(Request $request, int $id)
     {
         $userId = session('user_id') ?: Auth::id();
+        $user = Auth::user() ?: ($userId ? \App\Models\User::find($userId) : null);
+        if (!$user || !$user->can('signatures.manage')) {
+            return $request->expectsJson()
+                ? response()->json(['error' => 'Unauthorized. Manage Signatures permission required.'], 403)
+                : abort(403, 'Unauthorized. Manage Signatures permission required.');
+        }
+
         $signature = UserSignature::where('id', $id)
             ->where('user_id', $userId)
             ->firstOrFail();
@@ -167,6 +190,13 @@ class SignatureController extends Controller
     public function destroy(Request $request, int $id)
     {
         $userId = session('user_id') ?: Auth::id();
+        $user = Auth::user() ?: ($userId ? \App\Models\User::find($userId) : null);
+        if (!$user || !$user->can('signatures.manage')) {
+            return $request->expectsJson()
+                ? response()->json(['error' => 'Unauthorized. Manage Signatures permission required.'], 403)
+                : abort(403, 'Unauthorized. Manage Signatures permission required.');
+        }
+
         $signature = UserSignature::where('id', $id)
             ->where('user_id', $userId)
             ->firstOrFail();
@@ -198,6 +228,13 @@ class SignatureController extends Controller
     public function setDefault(Request $request, int $id)
     {
         $userId = session('user_id') ?: Auth::id();
+        $user = Auth::user() ?: ($userId ? \App\Models\User::find($userId) : null);
+        if (!$user || !$user->can('signatures.manage')) {
+            return $request->expectsJson()
+                ? response()->json(['error' => 'Unauthorized. Manage Signatures permission required.'], 403)
+                : abort(403, 'Unauthorized. Manage Signatures permission required.');
+        }
+
         $signature = UserSignature::where('id', $id)
             ->where('user_id', $userId)
             ->firstOrFail();

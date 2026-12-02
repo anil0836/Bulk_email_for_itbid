@@ -57,12 +57,21 @@
                 </p>
             </div>
             <div class="d-flex align-items-center gap-2">
+                @can('campaign.create')
                 <a href="{{ route('campaign_create_view') }}" class="btn btn-primary btn-sm">
                     <i class="bi bi-plus-lg"></i> Create Campaign
                 </a>
+                @endcan
+                @can('bulk-mail.view')
+                <a href="{{ route('campaign_bulk_view') }}" class="btn btn-outline-primary btn-sm">
+                    <i class="bi bi-envelope-at"></i> Bulk Email
+                </a>
+                @endcan
+                @can('dashboard.view')
                 <a href="{{ route('dashboard') }}" class="btn btn-outline-secondary btn-sm">
                     <i class="bi bi-grid"></i> Dashboard
                 </a>
+                @endcan
             </div>
         </div>
     </div>
@@ -176,9 +185,13 @@
                             <tr class="campaign-row" data-category="{{ $category }}" data-status="{{ $c->status }}" data-subject="{{ strtolower($c->subject) }}" data-id="{{ $c->id }}">
                                 <td class="ps-4 py-3">
                                     <div class="fw-semibold text-zinc-900">
+                                        @can('campaign.reports')
                                         <a href="{{ route('campaign_detail_view', $c->id) }}" class="text-decoration-none text-zinc-900 hover:text-indigo-600">
                                             {{ $c->subject ?: '(No Subject)' }}
                                         </a>
+                                        @else
+                                        <span>{{ $c->subject ?: '(No Subject)' }}</span>
+                                        @endcan
                                     </div>
                                     <div class="text-zinc-400 font-monospace" style="font-size: 0.7rem;">
                                         ID: {{ $c->id }}
@@ -292,9 +305,13 @@
                                     @endif
                                 </td>
                                 <td class="text-end pe-4">
+                                    @can('campaign.reports')
                                     <a href="{{ route('campaign_detail_view', $c->id) }}" class="btn btn-outline-secondary btn-xs">
                                         <i class="bi bi-eye"></i> View Telemetry
                                     </a>
+                                    @else
+                                    <span class="text-zinc-400 small">Restricted</span>
+                                    @endcan
                                 </td>
                             </tr>
                             @empty
@@ -303,9 +320,11 @@
                                     <i class="bi bi-inbox fs-2 d-block text-zinc-300 mb-2"></i>
                                     <div class="fw-semibold text-zinc-700">No campaigns created yet</div>
                                     <p class="text-zinc-400 mb-3" style="font-size: 0.8rem;">You have not created any email campaigns under your account.</p>
+                                    @can('campaign.create')
                                     <a href="{{ route('campaign_create_view') }}" class="btn btn-primary btn-sm">
                                         <i class="bi bi-plus-lg"></i> Create First Campaign
                                     </a>
+                                    @endcan
                                 </td>
                             </tr>
                             @endforelse

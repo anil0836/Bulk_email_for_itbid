@@ -153,30 +153,31 @@ class RolePermissionSystemTest extends TestCase
     }
 
     /**
-     * Test 5: When Admin assigns bulk-mail permission to Employee, Employee can access and use Bulk Mail.
+     * Test 5: When Admin assigns granular bulk-mail permissions to Employee, Employee can access Bulk Mail
+     * without gaining unauthorized access to Create Campaign (/campaign/new).
      */
     public function test_employee_with_bulk_mail_permission_is_granted_access(): void
     {
         $employee = User::where('username', 'user')->first();
         $employeeRole = Role::where('name', 'Employee')->first();
 
-        // Grant bulk-mail permission to Employee
-        $employeeRole->givePermissionTo('bulk-mail');
+        // Ensure Employee has ONLY granular bulk-mail permissions (NO campaign.create)
+        $employeeRole->syncPermissions(['bulk-mail.view', 'bulk-mail.create', 'bulk-mail.send']);
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
-        // 1. Employee can now access /campaign/bulk
+        // 1. Employee can access /campaign/bulk
         $resBulk = $this->actingAs($employee)
             ->withSession(['user_id' => $employee->id, 'username' => $employee->username, 'role' => 'user'])
             ->get('/campaign/bulk');
         $resBulk->assertStatus(200);
 
-        // 2. Employee can now access /campaign/new
+        // 2. Employee MUST NOT be able to access /campaign/new without campaign.create
         $resNew = $this->actingAs($employee)
             ->withSession(['user_id' => $employee->id, 'username' => $employee->username, 'role' => 'user'])
             ->get('/campaign/new');
-        $resNew->assertStatus(200);
+        $resNew->assertStatus(403);
 
-        // 3. Employee can validate recipients
+        // 3. Employee can validate bulk-email recipients
         $resVal = $this->actingAs($employee)
             ->withSession(['user_id' => $employee->id, 'username' => $employee->username, 'role' => 'user'])
             ->postJson('/api/campaign/validate', ['recipient_emails' => ['test@example.com']]);
@@ -191,7 +192,7 @@ class RolePermissionSystemTest extends TestCase
         $manager = User::where('username', 'manager')->first();
         $managerRole = Role::where('name', 'Manager')->first();
 
-        // Revoke bulk-mail if any
+        // Revoke bulk-mail permissions
         $managerRole->revokePermissionTo(['bulk-mail', 'bulk-mail.view', 'bulk-mail.create', 'bulk-mail.send']);
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
@@ -201,8 +202,8 @@ class RolePermissionSystemTest extends TestCase
             ->get('/campaign/bulk');
         $resDenied->assertStatus(403);
 
-        // Grant bulk-mail to Manager
-        $managerRole->givePermissionTo('bulk-mail');
+        // Grant granular bulk-mail.view to Manager
+        $managerRole->givePermissionTo('bulk-mail.view');
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
 
         // Access should now be granted

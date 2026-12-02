@@ -62,7 +62,11 @@
                     <label class="form-label mb-1">End Date</label>
                     <input type="date" id="end-date" class="form-control">
                 </div>
-                @if(in_array(session('role', Auth::user()->role ?? ''), ['admin', 'manager']))
+                @php
+                $dashUser = Auth::user() ?: \App\Models\User::find(session('user_id'));
+                $canFilterTeam = $dashUser && ($dashUser->isAdminRole() || in_array($dashUser->effectiveRoleSlug(), ['manager', 'line_manager'], true) || $dashUser->isTeamManager());
+                @endphp
+                @if($canFilterTeam)
                 <div class="col-md-3" id="team-member-col">
                     <label class="form-label mb-1">Team Member</label>
                     <select id="filter-user" class="form-select" onchange="onTeamMemberChange()">
@@ -84,14 +88,14 @@
                 </div>
                 @endif
                 <div
-                    class="{{ in_array(session('role', Auth::user()->role ?? ''), ['admin', 'manager']) ? 'col-md-1' : 'col-md-2' }}">
+                    class="{{ $canFilterTeam ? 'col-md-1' : 'col-md-2' }}">
                     <button class="btn btn-primary w-100" id="btn-filter" onclick="loadDashboardData()"
                         title="Apply Filter">
                         <i class="bi bi-funnel"></i>
                     </button>
                 </div>
                 <div
-                    class="{{ in_array(session('role', Auth::user()->role ?? ''), ['admin', 'manager']) ? 'col-md-1' : 'col-md-2' }}">
+                    class="{{ $canFilterTeam ? 'col-md-1' : 'col-md-2' }}">
                     <button class="btn btn-outline-secondary w-100" id="btn-clear" onclick="clearFilters()"
                         title="Reset Filter">
                         <i class="bi bi-arrow-counterclockwise"></i>
@@ -240,11 +244,18 @@
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <span class="fw-semibold text-zinc-900"><i class="bi bi-envelope me-1.5 text-zinc-500"></i> Outbound
                         Campaigns</span>
-                    @can('bulk-mail.create')
-                    <a href="{{ route('campaign_create_view') }}" class="btn btn-primary btn-sm">
-                        <i class="bi bi-plus-lg"></i> New Campaign
-                    </a>
-                    @endcan
+                    <div class="d-flex align-items-center gap-2">
+                        @can('bulk-mail.view')
+                        <a href="{{ route('campaign_bulk_view') }}" class="btn btn-outline-secondary btn-sm">
+                            <i class="bi bi-envelope-at"></i> Bulk Email
+                        </a>
+                        @endcan
+                        @can('campaign.create')
+                        <a href="{{ route('campaign_create_view') }}" class="btn btn-primary btn-sm">
+                            <i class="bi bi-plus-lg"></i> New Campaign
+                        </a>
+                        @endcan
+                    </div>
                 </div>
                 <div class="card-body p-0">
                     <div class="table-responsive border-0" style="max-height: 380px;">
@@ -813,9 +824,9 @@
                         </div>
                     </td>
                     <td class="text-center pe-4">
-                        <a href="/campaign/${c.id}" class="btn btn-outline-secondary btn-xs">
-                            <i class="bi bi-shield-check"></i> Audit
-                        </a>
+                        ${@json(auth()->user()?->can('campaign.reports') ?? false)
+                            ? `<a href="/campaign/${c.id}" class="btn btn-outline-secondary btn-xs"><i class="bi bi-shield-check"></i> Audit</a>`
+                            : `<span class="text-zinc-400 small">—</span>`}
                     </td>
                 </tr>
             `;

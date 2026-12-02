@@ -528,9 +528,11 @@ class BulkEmailClientTest extends TestCase
             'user_id' => $user->id
         ]);
 
-        // 1. Dispatch inbound reply
-        $res = $this->actingAs($user)
-            ->withSession(['user_id' => $user->id, 'username' => $user->username, 'role' => $user->role])
+        $admin = User::where('username', 'admin')->first();
+
+        // 1. Dispatch inbound reply (simulator endpoint requires simulator/admin permission)
+        $res = $this->actingAs($admin)
+            ->withSession(['user_id' => $admin->id, 'username' => $admin->username, 'role' => $admin->role])
             ->postJson('/api/simulator/inbound-reply', [
                 'campaign_id' => $campaign->id,
                 'email' => 'david.jones@example.com',

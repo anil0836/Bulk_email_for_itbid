@@ -25,8 +25,8 @@ class AdminController extends Controller
     public function usersView()
     {
         $user = Auth::user() ?: User::find(session('user_id'));
-        if ($user->role !== 'admin') {
-            return redirect()->route('dashboard_view')->with('danger', 'Unauthorized access.');
+        if (!$user || !$user->can('users.manage')) {
+            abort(403, 'Unauthorized access.');
         }
 
         return view('admin.users');
@@ -38,8 +38,8 @@ class AdminController extends Controller
     public function infrastructureView()
     {
         $user = Auth::user() ?: User::find(session('user_id'));
-        if ($user->role !== 'admin') {
-            return redirect()->route('dashboard_view')->with('danger', 'Unauthorized access.');
+        if (!$user || !$user->can('infrastructure.manage')) {
+            abort(403, 'Unauthorized access.');
         }
 
         return view('admin.servers');
@@ -51,7 +51,7 @@ class AdminController extends Controller
     public function apiUsers(Request $request)
     {
         $admin = Auth::user() ?: User::find(session('user_id'));
-        if ($admin->role !== 'admin') {
+        if (!$admin || !$admin->can('users.manage')) {
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 
@@ -67,13 +67,7 @@ class AdminController extends Controller
                         'name' => $u->name,
                         'email' => $u->email,
                         'role' => $u->role,
-                        'spatie_role' => $u->roles->first()?->name === 'line_manager' ? 'Line Manager' : ($u->roles->first()?->name ?? match ($u->role) {
-                            'admin' => 'Admin',
-                            'manager' => 'Manager',
-                            'line_manager' => 'Line Manager',
-                            'user', 'employee' => 'Employee',
-                            default => ucfirst((string) $u->role),
-                        }),
+                        'spatie_role' => \App\Support\PermissionCatalog::formatRoleDisplayName($u->roles->first()?->name ?? $u->role),
                         'manager_id' => $u->manager_id,
                         'is_blocked' => $u->is_blocked,
                         'manager_username' => $u->manager?->username,
@@ -98,20 +92,12 @@ class AdminController extends Controller
             $password = $request->input('password');
             $roleInput = $request->input('role', 'Employee');
             
-            // Normalize role
-            $spatieRole = match (strtolower(trim($roleInput))) {
-                'admin' => 'Admin',
-                'manager' => 'Manager',
-                'line_manager' => 'Line Manager',
-                'user', 'employee' => 'Employee',
-                default => 'Employee',
-            };
-            $legacyRole = match (strtolower(trim($roleInput))) {
-                'admin' => 'admin',
-                'manager' => 'manager',
-                'line_manager' => 'line_manager',
-                default => 'user',
-            };
+            // Normalize role via PermissionCatalog (preserves custom & line_manager roles cleanly)
+            $roleToAssign = \App\Support\PermissionCatalog::findSpatieRole($roleInput);
+            $spatieRole = $roleToAssign
+                ? \App\Support\PermissionCatalog::formatRoleDisplayName($roleToAssign->name)
+                : \App\Support\PermissionCatalog::formatRoleDisplayName($roleInput);
+            $legacyRole = \App\Support\PermissionCatalog::toLegacyRoleColumn($roleToAssign?->name ?? $roleInput);
 
             $managerId = $request->input('manager_id') ?: null;
             $assignedServerId = $request->input('assigned_server_id') ?: null;
@@ -159,12 +145,12 @@ class AdminController extends Controller
                 'daily_limit' => $dailyLimit,
             ]);
 
-            // Assign Spatie Role
-            $roleToAssign = \Spatie\Permission\Models\Role::where('name', $spatieRole)->where('guard_name', 'web')->first()
-                ?: ($legacyRole === 'line_manager' ? \Spatie\Permission\Models\Role::where('name', 'line_manager')->where('guard_name', 'web')->first() : null);
+            // Assign Spatie Role cleanly without duplicate accumulation
+            $roleToAssign = $roleToAssign ?? \App\Support\PermissionCatalog::findSpatieRole($spatieRole);
 
             if ($roleToAssign) {
-                $newUser->assignRole($roleToAssign->name);
+                $newUser->syncRoles([$roleToAssign->name]);
+                app()[\Spatie\Permission\PermissionRegistrar::class]->forgetCachedPermissions();
             }
 
             $this->auditService->logActivity(
@@ -244,23 +230,16 @@ class AdminController extends Controller
             }
 
             if (!empty($role)) {
-                $spatieRole = match (strtolower(trim($role))) {
-                    'admin' => 'Admin',
-                    'manager' => 'Manager',
-                    'line_manager' => 'Line Manager',
-                    'user', 'employee' => 'Employee',
-                    default => 'Employee',
-                };
-                $legacyRole = match (strtolower(trim($role))) {
-                    'admin' => 'admin',
-                    'manager' => 'manager',
-                    'line_manager' => 'line_manager',
-                    default => 'user',
-                };
-                $user->role = $legacyRole;
+                $roleToAssign = \App\Support\PermissionCatalog::findSpatieRole($role);
+                $spatieRole = $roleToAssign ? $roleToAssign->name : \App\Support\PermissionCatalog::formatRoleDisplayName($role);
+                $legacyRole = \App\Support\PermissionCatalog::toLegacyRoleColumn($spatieRole);
 
-                $roleToAssign = \Spatie\Permission\Models\Role::where('name', $spatieRole)->where('guard_name', 'web')->first()
-                    ?: ($legacyRole === 'line_manager' ? \Spatie\Permission\Models\Role::where('name', 'line_manager')->where('guard_name', 'web')->first() : null);
+                if ($user->isAdminRole() && $legacyRole !== 'admin' && \App\Support\PermissionCatalog::countAdminUsersExcluding($user->id) === 0) {
+                    return response()->json(['error' => 'Cannot remove Admin role from the last administrator account.'], 422);
+                }
+
+                $user->skipRoleColumnSync = true;
+                $user->role = $legacyRole;
 
                 if ($roleToAssign) {
                     $user->syncRoles([$roleToAssign->name]);
@@ -303,6 +282,11 @@ class AdminController extends Controller
                 return response()->json(['error' => 'You cannot delete yourself.'], 400);
             }
 
+            $targetUser = User::with('roles')->find($userId);
+            if ($targetUser && $targetUser->isAdminRole() && \App\Support\PermissionCatalog::countAdminUsersExcluding($targetUser->id) === 0) {
+                return response()->json(['error' => 'Cannot delete the last administrator account.'], 422);
+            }
+
             // Nullify manager_id for direct reports before deleting
             User::where('manager_id', $userId)->update(['manager_id' => null]);
 
@@ -327,7 +311,7 @@ class AdminController extends Controller
     public function apiManagers()
     {
         $admin = Auth::user() ?: User::find(session('user_id'));
-        if ($admin->role !== 'admin') {
+        if (!$admin || !$admin->can('users.manage')) {
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 
@@ -351,7 +335,7 @@ class AdminController extends Controller
     public function apiAuditLogs()
     {
         $admin = Auth::user() ?: User::find(session('user_id'));
-        if ($admin->role !== 'admin') {
+        if (!$admin || (!$admin->can('users.manage') && !$admin->can('roles.manage'))) {
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 
@@ -371,7 +355,10 @@ class AdminController extends Controller
     public function apiServers(Request $request)
     {
         $admin = Auth::user() ?: User::find(session('user_id'));
-        if ($admin->role !== 'admin') {
+        $isAllowed = $request->isMethod('get')
+            ? ($admin && ($admin->can('infrastructure.manage') || $admin->can('users.manage')))
+            : ($admin && $admin->can('infrastructure.manage'));
+        if (!$isAllowed) {
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 
@@ -456,7 +443,10 @@ class AdminController extends Controller
     public function apiDomains(Request $request)
     {
         $admin = Auth::user() ?: User::find(session('user_id'));
-        if ($admin->role !== 'admin') {
+        $isAllowed = $request->isMethod('get')
+            ? ($admin && ($admin->can('infrastructure.manage') || $admin->can('users.manage')))
+            : ($admin && $admin->can('infrastructure.manage'));
+        if (!$isAllowed) {
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 
@@ -562,7 +552,7 @@ class AdminController extends Controller
     public function apiCrmSettings(Request $request)
     {
         $admin = Auth::user() ?: User::find(session('user_id'));
-        if ($admin->role !== 'admin') {
+        if (!$admin || !$admin->can('infrastructure.manage')) {
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 

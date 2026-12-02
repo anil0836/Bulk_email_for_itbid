@@ -20,9 +20,8 @@ class ManagerController extends Controller
             return redirect()->route('login');
         }
 
-        $teamService = app(\App\Services\TeamService::class);
-        if (!in_array($user->role, ['admin', 'manager', 'line_manager']) && !$teamService->isTeamManager($user)) {
-            return redirect()->route('dashboard_view')->with('danger', 'Unauthorized access.');
+        if (!$user->can('team-campaigns.view')) {
+            abort(403, 'Unauthorized access.');
         }
 
         return view('campaigns.manager');
@@ -38,12 +37,11 @@ class ManagerController extends Controller
             return response()->json(['error' => 'Unauthorized'], 401);
         }
 
-        $teamService = app(\App\Services\TeamService::class);
-        $userRole = $user->role;
-
-        if (!in_array($userRole, ['admin', 'manager', 'line_manager']) && !$teamService->isTeamManager($user)) {
-            return response()->json(['error' => 'Unauthorized'], 403);
+        if (!$user->can('team-campaigns.view')) {
+            return response()->json(['error' => 'Unauthorized. View Team Campaigns permission required.'], 403);
         }
+
+        $teamService = app(\App\Services\TeamService::class);
 
         $teamMemberId = $request->input('team_member_id');
         $teamFilter = $request->input('team');
@@ -113,12 +111,11 @@ class ManagerController extends Controller
             return response()->json(['error' => 'Unauthorized'], 401);
         }
 
-        $teamService = app(\App\Services\TeamService::class);
-        $userRole = $user->role;
-
-        if (!in_array($userRole, ['admin', 'manager', 'line_manager']) && !$teamService->isTeamManager($user)) {
-            return response()->json(['error' => 'Unauthorized'], 403);
+        if (!$user->can('team-campaigns.view')) {
+            return response()->json(['error' => 'Unauthorized. View Team Campaigns permission required.'], 403);
         }
+
+        $teamService = app(\App\Services\TeamService::class);
 
         $members = $teamService->getTeamMembersForManager($user);
 

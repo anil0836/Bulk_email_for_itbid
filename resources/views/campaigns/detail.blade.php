@@ -1024,7 +1024,8 @@
                 const alertContainer = document.getElementById('approval-alert-container');
                 const approvalCard = document.getElementById('manager-approval-card');
                 const currentUserId = {{ (int) (session('user_id') ?: (Auth::id() ?? 0)) }};
-                const currentUserRole = "{{ session('role', Auth::user()?->role ?? '') }}";
+                const currentUserRole = @json(Auth::user()?->isAdminRole() ? 'admin' : (Auth::user()?->effectiveRoleSlug() ?? session('role', '')));
+                const hasApprovePermission = @json(auth()->user()?->can('team-campaigns.approve') ?? false);
 
                 const isPendingLine = (c.status === 'pending_line_manager');
                 const isPendingMgr = (c.status === 'pending_manager');
@@ -1038,13 +1039,13 @@
 
                 // Authorization check
                 let canApprove = false;
-                if (currentUserRole === 'admin') {
+                if (hasApprovePermission && currentUserRole === 'admin') {
                     canApprove = isPending;
-                } else if (isPendingLine && currentUserRole === 'line_manager') {
+                } else if (hasApprovePermission && isPendingLine && currentUserRole === 'line_manager') {
                     canApprove = (c.current_approver_id == currentUserId || c.line_manager_id == currentUserId);
-                } else if (isPendingMgr && currentUserRole === 'manager') {
+                } else if (hasApprovePermission && isPendingMgr && currentUserRole === 'manager') {
                     canApprove = (c.current_approver_id == currentUserId || c.manager_user_id == currentUserId);
-                } else if (isPendingLegacy) {
+                } else if (hasApprovePermission && isPendingLegacy) {
                     if (c.current_approver_id) {
                         canApprove = (c.current_approver_id == currentUserId);
                     } else if (currentUserRole === 'line_manager') {

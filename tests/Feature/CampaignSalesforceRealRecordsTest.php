@@ -275,7 +275,8 @@ class CampaignSalesforceRealRecordsTest extends TestCase
             'owner_verification_status' => 'verified',
         ]);
 
-        // Standard user attempts to validate
+        // Standard user with campaign.create permission attempts to validate
+        $this->standardUser->givePermissionTo('campaign.create');
         $valRes = $this->actingAs($this->standardUser)
             ->withSession(['user_id' => $this->standardUser->id, 'role' => 'user', 'username' => 'user'])
             ->postJson('/api/campaign/validate', [

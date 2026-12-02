@@ -349,7 +349,7 @@ class HistoricalResetAndFreshTrackingTest extends TestCase
         ])->assertExitCode(0);
         $resetService = app(ReportingResetService::class);
 
-        $todayUtc = Carbon::now('UTC')->format('Y-m-d');
+        $todayIst = Carbon::now('Asia/Kolkata')->format('Y-m-d');
 
         // Create a fresh campaign AFTER reset timestamp
         $freshCampaign = Campaign::create([
@@ -484,8 +484,8 @@ class HistoricalResetAndFreshTrackingTest extends TestCase
         $this->assertTrue(GlobalSuppression::isSuppressed('alice.new@example.com'));
         $this->assertTrue(GlobalSuppression::isSuppressed('delayed.bounce@example.com'));
 
-        // 5. Verify fresh dashboard stats & filter queries (Start Date, End Date, Team Member, Campaign Filter)
-        $statsRes = $this->actingAs($admin)->getJson("/api/dashboard/stats?start_date={$todayUtc}&end_date={$todayUtc}&team_member_id={$admin->id}&campaign_id={$freshCampaign->id}");
+        // 5. Verify fresh dashboard stats & filter queries (Start Date, End Date, Team Member, Campaign Filter in Asia/Kolkata)
+        $statsRes = $this->actingAs($admin)->getJson("/api/dashboard/stats?start_date={$todayIst}&end_date={$todayIst}&team_member_id={$admin->id}&campaign_id={$freshCampaign->id}");
         $statsRes->assertStatus(200);
         $stats = $statsRes->json();
 

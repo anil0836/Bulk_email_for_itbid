@@ -50,12 +50,7 @@ class DashboardController extends Controller
             if ($resetUtc) {
                 $query->where('campaigns.created_at', '>=', $resetUtc->format('Y-m-d H:i:s'));
             }
-            if ($startDate) {
-                $query->where('campaigns.created_at', '>=', $startDate . ' 00:00:00');
-            }
-            if ($endDate) {
-                $query->where('campaigns.created_at', '<=', $endDate . ' 23:59:59');
-            }
+            $this->applyDateRangeFilter($query, $startDate, $endDate);
             if ($campaignId) {
                 $query->where('campaigns.id', $campaignId);
             }
@@ -361,12 +356,7 @@ class DashboardController extends Controller
         }
 
         // Date and campaign filters
-        if ($startDate) {
-            $query->where('campaigns.created_at', '>=', $startDate . ' 00:00:00');
-        }
-        if ($endDate) {
-            $query->where('campaigns.created_at', '<=', $endDate . ' 23:59:59');
-        }
+        $this->applyDateRangeFilter($query, $startDate, $endDate);
         if ($campaignId) {
             $query->where('campaigns.id', $campaignId);
         }
@@ -416,5 +406,34 @@ class DashboardController extends Controller
             ->get();
 
         return response()->json($recipients);
+    }
+
+    /**
+     * Apply display-timezone (Asia/Kolkata) YYYY-MM-DD date filters converted to UTC database boundaries.
+     */
+    protected function applyDateRangeFilter($query, ?string $startDate, ?string $endDate): void
+    {
+        $displayTz = (string) config('reporting.display_timezone', 'Asia/Kolkata');
+        $dbTz = (string) config('app.timezone', 'UTC');
+
+        if (!empty($startDate)) {
+            try {
+                $start = \Carbon\Carbon::createFromFormat('Y-m-d', trim($startDate), $displayTz)
+                    ->startOfDay()
+                    ->setTimezone($dbTz);
+                $query->where('campaigns.created_at', '>=', $start->format('Y-m-d H:i:s'));
+            } catch (\Throwable) {
+            }
+        }
+
+        if (!empty($endDate)) {
+            try {
+                $end = \Carbon\Carbon::createFromFormat('Y-m-d', trim($endDate), $displayTz)
+                    ->endOfDay()
+                    ->setTimezone($dbTz);
+                $query->where('campaigns.created_at', '<=', $end->format('Y-m-d H:i:s'));
+            } catch (\Throwable) {
+            }
+        }
     }
 }

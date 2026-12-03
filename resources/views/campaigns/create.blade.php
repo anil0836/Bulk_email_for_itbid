@@ -305,7 +305,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                                             $leadPicklists['OwnerName']['values'] ?? []
                                         );
                                         $leadTypePicklists = $mergeUniqueValues(
-                                            [['label' => 'Buyer', 'value' => 'Buyer'], ['label' => 'Seller', 'value' => 'Seller']],
+                                            [['label' => 'Buyer', 'value' => 'Buyer'], ['label' => 'Supplier', 'value' => 'Supplier']],
                                             $contactPicklists['Lead_Type__c']['values'] ?? [],
                                             $leadPicklists['Lead_Type__c']['values'] ?? []
                                         );
@@ -2124,7 +2124,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                 };
             }
 
-            const leadTypeMap = new Map([['buyer', 'Buyer'], ['seller', 'Seller']]);
+            const leadTypeMap = new Map([['buyer', 'Buyer'], ['supplier', 'Supplier']]);
             if (leadTypeField && Array.isArray(leadTypeField.values)) {
                 leadTypeField.values.forEach(v => {
                     const val = (v && v.value ? v.value : '').trim();
@@ -2175,7 +2175,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                 label: 'Lead Type',
                 values: [
                     { label: 'Buyer', value: 'Buyer', active: true },
-                    { label: 'Seller', value: 'Seller', active: true }
+                    { label: 'Supplier', value: 'Supplier', active: true }
                 ]
             };
         }

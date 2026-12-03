@@ -768,6 +768,12 @@
                 </a>
             </li>
             @endcan
+            <li class="nav-item">
+                <a class="nav-link {{ request()->routeIs('leads_contacts.upload.*') ? 'active' : '' }}"
+                    href="{{ route('leads_contacts.upload.index') }}">
+                    <i class="bi bi-file-earmark-arrow-up"></i> Upload Lead &amp; Contact
+                </a>
+            </li>
             @can('signatures.manage')
             <li class="nav-item">
                 <a class="nav-link {{ request()->routeIs('signatures.*') ? 'active' : '' }}"

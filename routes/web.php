@@ -12,6 +12,7 @@ use App\Http\Controllers\AdminController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CampaignController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\LeadContactUploadController;
 use App\Http\Controllers\ManagerController;
 use App\Http\Controllers\PublicAttachmentController;
 use App\Http\Controllers\RepliesController;
@@ -71,6 +72,11 @@ Route::middleware(['app_auth'])->group(function () {
     Route::middleware(['permission:campaign.reports'])->group(function () {
         Route::get('/campaign/{campaign_id}', [CampaignController::class, 'detailView'])->name('campaign_detail_view');
     });
+
+    // Upload Lead & Contact (CSV / Excel)
+    Route::get('/upload-lead-contact', [LeadContactUploadController::class, 'index'])->name('leads_contacts.upload.index');
+    Route::post('/upload-lead-contact', [LeadContactUploadController::class, 'upload'])->name('leads_contacts.upload.store');
+    Route::get('/upload-lead-contact/template', [LeadContactUploadController::class, 'downloadTemplate'])->name('leads_contacts.upload.template');
 
     // Signatures UI & Management
     Route::middleware(['permission:signatures.manage'])->group(function () {

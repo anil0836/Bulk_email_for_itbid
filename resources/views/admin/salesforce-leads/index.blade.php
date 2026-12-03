@@ -325,10 +325,13 @@
                                 @endif
                             </td>
                             <td>
-                                @if($lead->custom_owner)
+                                @php
+                                $customOwnerVal = $lead->custom_owner ?: $lead->Custom_Owner__c;
+                                @endphp
+                                @if($customOwnerVal)
                                 <span class="badge bg-light border text-zinc-900 fw-medium"
-                                    title="Custom_Owner__c: {{ $lead->custom_owner }}">
-                                    <i class="bi bi-person-gear text-primary me-1"></i>{{ $lead->custom_owner }}
+                                    title="Custom_Owner__c: {{ $customOwnerVal }}">
+                                    <i class="bi bi-person-gear text-primary me-1"></i>{{ $customOwnerVal }}
                                 </span>
                                 @else
                                 <span class="text-zinc-400 fst-italic">-</span>
@@ -543,7 +546,7 @@
                     <div class="card h-100 border-0 bg-light p-3">
                         <h6 class="fw-bold text-zinc-900 mb-2.5"><i class="bi bi-person me-1.5 text-secondary"></i> Lead Profile</h6>
                         <table class="table table-sm table-borderless mb-0 small">
-                            <tr><td class="text-muted ps-0" style="width: 100px;">Full Name:</td><td class="fw-semibold text-zinc-900">${escapeHtml(lead.name || trim((lead.first_name || '') + ' ' + (lead.last_name || '')) || '-')}</td></tr>
+                            <tr><td class="text-muted ps-0" style="width: 100px;">Full Name:</td><td class="fw-semibold text-zinc-900">${escapeHtml(lead.name || ((lead.first_name || '') + ' ' + (lead.last_name || '')).trim() || '-')}</td></tr>
                             <tr><td class="text-muted ps-0">Title:</td><td>${escapeHtml(lead.title || '-')}</td></tr>
                             <tr><td class="text-muted ps-0">Company:</td><td class="fw-medium">${escapeHtml(lead.company || '-')}</td></tr>
                             <tr><td class="text-muted ps-0">Email:</td><td>${lead.email ? `<a href="mailto:${escapeHtml(lead.email)}">${escapeHtml(lead.email)}</a>` : '-'}</td></tr>

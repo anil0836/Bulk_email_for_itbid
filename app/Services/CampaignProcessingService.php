@@ -300,13 +300,13 @@ class CampaignProcessingService
 
                             $providerMsgId = $pabblyResult['pabbly_campaign_id'] ?? $providerMsgId;
 
-                            $sentPayload = [
+                            $sentPayload = $this->enrichPayloadWithLocation([
                                 'delivery_status' => 'sent',
                                 'provider_message_id' => $providerMsgId,
                                 'error_message' => null,
                                 'sent_at' => $sentAt,
                                 'validated_at' => $sentAt,
-                            ];
+                            ], $recipient, $sfRecord);
                             if ($this->hasRetryColumns()) {
                                 $sentPayload['next_retry_at'] = null;
                             }
@@ -343,13 +343,13 @@ class CampaignProcessingService
                         }
                     } else {
                         // Simulated dispatch (for testing environment)
-                        $simPayload = [
+                        $simPayload = $this->enrichPayloadWithLocation([
                             'delivery_status' => 'sent',
                             'provider_message_id' => $providerMsgId,
                             'sent_at' => $sentAt,
                             'validated_at' => $sentAt,
                             'error_message' => null,
-                        ];
+                        ], $recipient, $sfRecord);
                         if ($this->hasRetryColumns()) {
                             $simPayload['next_retry_at'] = null;
                         }
@@ -495,6 +495,36 @@ class CampaignProcessingService
     }
 
     /**
+     * Backfill empty geolocation fields on a recipient update payload from CRM data.
+     */
+    protected function enrichPayloadWithLocation(array $payload, RecipientLog $recipient, ?array $sfRecord): array
+    {
+        if (!empty($recipient->country)) {
+            return $payload;
+        }
+
+        $record = $sfRecord;
+        if (empty($record['country']) && !empty($recipient->email)) {
+            $record = $this->sfService->getSalesforceRecordByEmail($recipient->email);
+        }
+        if (empty($record['country']) && !empty($recipient->email)) {
+            $record = $this->sfService->inferLocationFromEmailDomain($recipient->email);
+        }
+
+        if (!empty($record['country'])) {
+            $payload['country'] = $record['country'];
+            if (empty($recipient->region) && !empty($record['region'])) {
+                $payload['region'] = $record['region'];
+            }
+            if (empty($recipient->city) && !empty($record['city'])) {
+                $payload['city'] = $record['city'];
+            }
+        }
+
+        return $payload;
+    }
+
+    /**
      * Handle permanent non-retryable provider failure (e.g. 400 Bad Request, 401 Unauthorized, 403, 404, 422).
      */
     protected function handlePermanentFailure(RecipientLog $recipient, Throwable $e): void
@@ -502,11 +532,12 @@ class CampaignProcessingService
         $errorMsg = $e->getMessage();
         Log::error("[CampaignProcessing] Failed to send email to {$recipient->email} via Pabbly: " . $errorMsg);
 
-        $recipient->update([
+        $failPayload = $this->enrichPayloadWithLocation([
             'delivery_status' => 'failed',
             'error_message' => $errorMsg,
             'validated_at' => Carbon::now(),
-        ]);
+        ], $recipient, null);
+        $recipient->update($failPayload);
 
         if ($recipient->campaign_member_id) {
             \App\Models\CampaignMember::where('id', $recipient->campaign_member_id)->update([

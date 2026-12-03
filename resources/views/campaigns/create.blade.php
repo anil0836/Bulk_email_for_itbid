@@ -276,71 +276,89 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                                     </div>
                                 </div>
 
-                                <!-- 3 Multiselect Picklists (Dynamic from Salesforce) -->
+                                <!-- 3 Multiselect Picklists (Buyer & Seller Name, Lead Type, Country) -->
                                 <div class="col-12">
                                     <div class="row g-2">
-                                        <!-- Category Multiselect -->
                                         @php
-                                        $dealCategories = !empty($contactPicklists['Deal_Category__c']['values']) ?
-                                        $contactPicklists['Deal_Category__c']['values'] :
-                                        (!empty($leadPicklists['Deal_Category__c']['values']) ?
-                                        $leadPicklists['Deal_Category__c']['values'] : []);
-                                        $regionPicklists = !empty($contactPicklists['Region_Acc__c']['values']) ?
-                                        $contactPicklists['Region_Acc__c']['values'] :
-                                        (!empty($leadPicklists['Region__c']['values']) ?
-                                        $leadPicklists['Region__c']['values'] : []);
-                                        $countryPicklists = !empty($contactPicklists['MailingCountry']['values']) ?
-                                        $contactPicklists['MailingCountry']['values'] :
-                                        (!empty($leadPicklists['Country_Custom__c']['values']) ?
-                                        $leadPicklists['Country_Custom__c']['values'] : []);
+                                        $mergeUniqueValues = function (array ...$lists): array {
+                                            $map = [];
+                                            foreach ($lists as $list) {
+                                                foreach ($list as $item) {
+                                                    $val = is_array($item) ? ($item['value'] ?? '') : $item;
+                                                    $trimmed = trim((string) $val);
+                                                    if ($trimmed === '') {
+                                                        continue;
+                                                    }
+                                                    $key = strtolower($trimmed);
+                                                    if (!isset($map[$key])) {
+                                                        $map[$key] = is_array($item) ? $item : ['label' => $trimmed, 'value' => $trimmed];
+                                                    }
+                                                }
+                                            }
+                                            $vals = array_values($map);
+                                            usort($vals, fn ($a, $b) => strnatcasecmp((string) ($a['label'] ?? $a['value'] ?? ''), (string) ($b['label'] ?? $b['value'] ?? '')));
+                                            return $vals;
+                                        };
+
+                                        $buyerSellerPicklists = $mergeUniqueValues(
+                                            $contactPicklists['OwnerName']['values'] ?? [],
+                                            $leadPicklists['OwnerName']['values'] ?? []
+                                        );
+                                        $leadTypePicklists = $mergeUniqueValues(
+                                            [['label' => 'Buyer', 'value' => 'Buyer'], ['label' => 'Seller', 'value' => 'Seller']],
+                                            $contactPicklists['Lead_Type__c']['values'] ?? [],
+                                            $leadPicklists['Lead_Type__c']['values'] ?? []
+                                        );
+                                        $countryPicklists = $mergeUniqueValues(
+                                            $contactPicklists['MailingCountry']['values'] ?? [],
+                                            $leadPicklists['Country_Custom__c']['values'] ?? []
+                                        );
                                         @endphp
-                                        <!-- Category Multiselect (Deal_Category__c) -->
+
+                                        <!-- Buyer & Seller Name Multiselect -->
                                         <div class="col-md-4">
-                                            <label class="form-label mb-1">Deal Category</label>
+                                            <label class="form-label mb-1">Buyer &amp; Seller Name</label>
                                             <div class="dropdown w-100">
                                                 <button
                                                     class="form-select text-start d-flex justify-content-between align-items-center w-100 py-1.5 px-3"
-                                                    type="button" id="btn-filter-category" data-bs-toggle="dropdown"
+                                                    type="button" id="btn-filter-owner" data-bs-toggle="dropdown"
                                                     aria-expanded="false"
                                                     style="font-size: 0.8125rem; font-weight: 500;">
-                                                    <span class="text-truncate" id="label-filter-category">All
-                                                        Categories</span>
+                                                    <span class="text-truncate" id="label-filter-owner">All Buyers &amp; Sellers</span>
                                                 </button>
                                                 <div class="dropdown-menu p-2 shadow-sm border w-100"
-                                                    id="menu-filter-category" aria-labelledby="btn-filter-category"
+                                                    id="menu-filter-owner" aria-labelledby="btn-filter-owner"
                                                     style="max-height: 260px; overflow-y: auto;">
                                                     <div class="px-2 pb-2 border-bottom mb-1"
                                                         onclick="event.stopPropagation()"
                                                         onkeydown="event.stopPropagation()">
-                                                        <input type="text" id="search-filter-category"
+                                                        <input type="text" id="search-filter-owner"
                                                             class="form-control form-control-sm"
-                                                            placeholder="Search categories..." autocomplete="off"
-                                                            oninput="filterDropdownMenuOptions(this, 'menu-filter-category', '.filter-category-item')"
-                                                            onkeyup="filterDropdownMenuOptions(this, 'menu-filter-category', '.filter-category-item')"
+                                                            placeholder="Search buyer or seller..." autocomplete="off"
+                                                            oninput="filterDropdownMenuOptions(this, 'menu-filter-owner', '.filter-owner-item')"
+                                                            onkeyup="filterDropdownMenuOptions(this, 'menu-filter-owner', '.filter-owner-item')"
                                                             onkeydown="event.stopPropagation()"
                                                             style="font-size: 0.78rem;">
                                                     </div>
-                                                    <div class="category-options-list">
-                                                        @forelse($dealCategories as $idx => $cat)
+                                                    <div class="owner-options-list">
+                                                        @forelse($buyerSellerPicklists as $idx => $ownerOpt)
                                                         @php
-                                                        $catVal = is_array($cat) ? ($cat['value'] ?? '') : $cat;
-                                                        $catLabel = is_array($cat) ? ($cat['label'] ?? $catVal) : $cat;
+                                                        $ownerVal = is_array($ownerOpt) ? ($ownerOpt['value'] ?? '') : $ownerOpt;
+                                                        $ownerLabel = is_array($ownerOpt) ? ($ownerOpt['label'] ?? $ownerVal) : $ownerOpt;
                                                         @endphp
                                                         <div
-                                                            class="form-check py-1 px-3 d-flex align-items-center gap-2 rounded-2 filter-category-item">
-                                                            <input
-                                                                class="form-check-input filter-category-checkbox mt-0"
-                                                                type="checkbox" value="{{ $catVal }}"
-                                                                data-label="{{ $catLabel }}" id="cat-{{ $idx }}"
-                                                                onchange="filterRecipients()">
+                                                            class="form-check py-1 px-3 d-flex align-items-center gap-2 rounded-2 filter-owner-item">
+                                                            <input class="form-check-input filter-owner-checkbox mt-0"
+                                                                type="checkbox" value="{{ $ownerVal }}"
+                                                                data-label="{{ $ownerLabel }}"
+                                                                id="owner-{{ $idx }}" onchange="filterRecipients()">
                                                             <label class="form-check-label text-zinc-800"
-                                                                for="cat-{{ $idx }}"
-                                                                style="font-size: 0.8125rem; font-weight: 500; cursor: pointer;">{{
-                                                                $catLabel }}</label>
+                                                                for="owner-{{ $idx }}"
+                                                                style="font-size: 0.8125rem; font-weight: 500; cursor: pointer;">{{ $ownerLabel }}</label>
                                                         </div>
                                                         @empty
-                                                        <div class="text-zinc-400 p-2 text-center empty-category-msg"
-                                                            style="font-size: 0.8125rem;">Loading categories...</div>
+                                                        <div class="text-zinc-400 p-2 text-center empty-owner-msg"
+                                                            style="font-size: 0.8125rem;">Loading buyers &amp; sellers...</div>
                                                         @endforelse
                                                     </div>
                                                     <div class="text-zinc-400 p-2 text-center no-matching-options-msg d-none"
@@ -350,52 +368,50 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                                             </div>
                                         </div>
 
-                                        <!-- Region Multiselect (Region__c) -->
+                                        <!-- Lead Type Multiselect (Buyer / Seller) -->
                                         <div class="col-md-4">
-                                            <label class="form-label mb-1">Region</label>
+                                            <label class="form-label mb-1">Lead Type</label>
                                             <div class="dropdown w-100">
                                                 <button
                                                     class="form-select text-start d-flex justify-content-between align-items-center w-100 py-1.5 px-3"
-                                                    type="button" id="btn-filter-region" data-bs-toggle="dropdown"
+                                                    type="button" id="btn-filter-lead-type" data-bs-toggle="dropdown"
                                                     aria-expanded="false"
                                                     style="font-size: 0.8125rem; font-weight: 500;">
-                                                    <span class="text-truncate" id="label-filter-region">All
-                                                        Regions</span>
+                                                    <span class="text-truncate" id="label-filter-lead-type">All Lead Types</span>
                                                 </button>
                                                 <div class="dropdown-menu p-2 shadow-sm border w-100"
-                                                    id="menu-filter-region" aria-labelledby="btn-filter-region"
+                                                    id="menu-filter-lead-type" aria-labelledby="btn-filter-lead-type"
                                                     style="max-height: 260px; overflow-y: auto;">
                                                     <div class="px-2 pb-2 border-bottom mb-1"
                                                         onclick="event.stopPropagation()"
                                                         onkeydown="event.stopPropagation()">
-                                                        <input type="text" id="search-filter-region"
+                                                        <input type="text" id="search-filter-lead-type"
                                                             class="form-control form-control-sm"
-                                                            placeholder="Search regions..." autocomplete="off"
-                                                            oninput="filterDropdownMenuOptions(this, 'menu-filter-region', '.filter-region-item')"
-                                                            onkeyup="filterDropdownMenuOptions(this, 'menu-filter-region', '.filter-region-item')"
+                                                            placeholder="Search lead type..." autocomplete="off"
+                                                            oninput="filterDropdownMenuOptions(this, 'menu-filter-lead-type', '.filter-lead-type-item')"
+                                                            onkeyup="filterDropdownMenuOptions(this, 'menu-filter-lead-type', '.filter-lead-type-item')"
                                                             onkeydown="event.stopPropagation()"
                                                             style="font-size: 0.78rem;">
                                                     </div>
-                                                    <div class="region-options-list">
-                                                        @forelse($regionPicklists as $idx => $reg)
+                                                    <div class="lead-type-options-list">
+                                                        @forelse($leadTypePicklists as $idx => $ltOpt)
                                                         @php
-                                                        $regVal = is_array($reg) ? ($reg['value'] ?? '') : $reg;
-                                                        $regLabel = is_array($reg) ? ($reg['label'] ?? $regVal) : $reg;
+                                                        $ltVal = is_array($ltOpt) ? ($ltOpt['value'] ?? '') : $ltOpt;
+                                                        $ltLabel = is_array($ltOpt) ? ($ltOpt['label'] ?? $ltVal) : $ltOpt;
                                                         @endphp
                                                         <div
-                                                            class="form-check py-1 px-3 d-flex align-items-center gap-2 rounded-2 filter-region-item">
-                                                            <input class="form-check-input filter-region-checkbox mt-0"
-                                                                type="checkbox" value="{{ $regVal }}"
-                                                                data-label="{{ $regLabel }}" id="reg-{{ $idx }}"
-                                                                onchange="filterRecipients()">
+                                                            class="form-check py-1 px-3 d-flex align-items-center gap-2 rounded-2 filter-lead-type-item">
+                                                            <input class="form-check-input filter-lead-type-checkbox mt-0"
+                                                                type="checkbox" value="{{ $ltVal }}"
+                                                                data-label="{{ $ltLabel }}"
+                                                                id="lead-type-{{ $idx }}" onchange="filterRecipients()">
                                                             <label class="form-check-label text-zinc-800"
-                                                                for="reg-{{ $idx }}"
-                                                                style="font-size: 0.8125rem; font-weight: 500; cursor: pointer;">{{
-                                                                $regLabel }}</label>
+                                                                for="lead-type-{{ $idx }}"
+                                                                style="font-size: 0.8125rem; font-weight: 500; cursor: pointer;">{{ $ltLabel }}</label>
                                                         </div>
                                                         @empty
-                                                        <div class="text-zinc-400 p-2 text-center empty-region-msg"
-                                                            style="font-size: 0.8125rem;">Loading regions...</div>
+                                                        <div class="text-zinc-400 p-2 text-center empty-lead-type-msg"
+                                                            style="font-size: 0.8125rem;">Loading lead types...</div>
                                                         @endforelse
                                                     </div>
                                                     <div class="text-zinc-400 p-2 text-center no-matching-options-msg d-none"
@@ -2107,27 +2123,27 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
      * Resolve active picklists meta based on current Object Type (Contact, Lead, or All)
      */
     function getActivePicklistsMeta() {
-        let catField = null;
-        let regField = null;
+        let ownerField = null;
+        let leadTypeField = null;
         let ctyField = null;
 
         if (currentCrmTypeFilter === 'Contact') {
-            catField = (salesforceContactPicklists && salesforceContactPicklists['Deal_Category__c']) || (salesforceLeadPicklists && salesforceLeadPicklists['Deal_Category__c']);
-            regField = (salesforceContactPicklists && salesforceContactPicklists['Region_Acc__c']) || (salesforceLeadPicklists && salesforceLeadPicklists['Region__c']);
+            ownerField = (salesforceContactPicklists && salesforceContactPicklists['OwnerName']) || (salesforceLeadPicklists && salesforceLeadPicklists['OwnerName']);
+            leadTypeField = (salesforceContactPicklists && salesforceContactPicklists['Lead_Type__c']) || (salesforceLeadPicklists && salesforceLeadPicklists['Lead_Type__c']);
             ctyField = (salesforceContactPicklists && salesforceContactPicklists['MailingCountry']) || (salesforceLeadPicklists && salesforceLeadPicklists['Country_Custom__c']);
         } else if (currentCrmTypeFilter === 'Lead') {
-            catField = (salesforceLeadPicklists && salesforceLeadPicklists['Deal_Category__c']) || (salesforceContactPicklists && salesforceContactPicklists['Deal_Category__c']);
-            regField = (salesforceLeadPicklists && salesforceLeadPicklists['Region__c']) || (salesforceContactPicklists && salesforceContactPicklists['Region_Acc__c']);
+            ownerField = (salesforceLeadPicklists && salesforceLeadPicklists['OwnerName']) || (salesforceContactPicklists && salesforceContactPicklists['OwnerName']);
+            leadTypeField = (salesforceLeadPicklists && salesforceLeadPicklists['Lead_Type__c']) || (salesforceContactPicklists && salesforceContactPicklists['Lead_Type__c']);
             ctyField = (salesforceLeadPicklists && salesforceLeadPicklists['Country_Custom__c']) || (salesforceContactPicklists && salesforceContactPicklists['MailingCountry']);
         } else {
             // All CRM Records: merge options from both Contact and Lead
-            catField = mergePicklistFields(
-                salesforceContactPicklists && salesforceContactPicklists['Deal_Category__c'],
-                salesforceLeadPicklists && salesforceLeadPicklists['Deal_Category__c']
+            ownerField = mergePicklistFields(
+                salesforceContactPicklists && salesforceContactPicklists['OwnerName'],
+                salesforceLeadPicklists && salesforceLeadPicklists['OwnerName']
             );
-            regField = mergePicklistFields(
-                salesforceContactPicklists && salesforceContactPicklists['Region_Acc__c'],
-                salesforceLeadPicklists && salesforceLeadPicklists['Region__c']
+            leadTypeField = mergePicklistFields(
+                salesforceContactPicklists && salesforceContactPicklists['Lead_Type__c'],
+                salesforceLeadPicklists && salesforceLeadPicklists['Lead_Type__c']
             );
             ctyField = mergePicklistFields(
                 salesforceContactPicklists && salesforceContactPicklists['MailingCountry'],
@@ -2135,29 +2151,56 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
             );
         }
 
-        // If any field still has no options, extract distinct values from allRecords as fallback
+        // Supplement with distinct values from loaded records
         if (Array.isArray(allRecords) && allRecords.length > 0) {
-            const recordsToInspect = currentCrmTypeFilter === 'all' 
-                ? allRecords 
+            const recordsToInspect = currentCrmTypeFilter === 'all'
+                ? allRecords
                 : allRecords.filter(r => r.object_type === currentCrmTypeFilter);
 
-            if (!regField || !regField.values || regField.values.length === 0) {
-                const uniqueRegions = new Set();
-                recordsToInspect.forEach(r => {
-                    const val = (r.Region_Acc__c || r.Region__c || r.region || '').trim();
-                    if (val && val.toLowerCase() !== 'global' && val.toLowerCase() !== 'none') {
-                        uniqueRegions.add(val);
+            const ownerMap = new Map();
+            recordsToInspect.forEach(r => {
+                [r.owner_name, r.Custom_Owner__c, r.custom_owner].forEach(candidate => {
+                    const val = (candidate || '').trim();
+                    if (val && val.toLowerCase() !== 'none') {
+                        const key = val.toLowerCase();
+                        if (!ownerMap.has(key)) ownerMap.set(key, val);
                     }
                 });
-                if (uniqueRegions.size > 0) {
-                    regField = {
-                        key: 'region',
-                        name: 'Region',
-                        label: 'Region',
-                        values: Array.from(uniqueRegions).sort().map(r => ({ label: r, value: r, active: true }))
-                    };
-                }
+            });
+            if (ownerMap.size > 0) {
+                const sortedOwners = Array.from(ownerMap.values()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+                ownerField = {
+                    key: 'buyer_seller_name',
+                    name: 'OwnerName',
+                    label: 'Buyer & Seller Name',
+                    values: sortedOwners.map(o => ({ label: o, value: o, active: true }))
+                };
             }
+
+            const leadTypeMap = new Map([['buyer', 'Buyer'], ['seller', 'Seller']]);
+            if (leadTypeField && Array.isArray(leadTypeField.values)) {
+                leadTypeField.values.forEach(v => {
+                    const val = (v && v.value ? v.value : '').trim();
+                    if (val && !leadTypeMap.has(val.toLowerCase())) {
+                        leadTypeMap.set(val.toLowerCase(), val);
+                    }
+                });
+            }
+            recordsToInspect.forEach(r => {
+                const rawVal = (r.Lead_Type__c || r.lead_type || '').trim();
+                rawVal.split(/[;,]+/).forEach(part => {
+                    const val = part.trim();
+                    if (val && val.toLowerCase() !== 'none' && !leadTypeMap.has(val.toLowerCase())) {
+                        leadTypeMap.set(val.toLowerCase(), val);
+                    }
+                });
+            });
+            leadTypeField = {
+                key: 'lead_type',
+                name: 'Lead_Type__c',
+                label: 'Lead Type',
+                values: Array.from(leadTypeMap.values()).map(v => ({ label: v, value: v, active: true }))
+            };
 
             if (!ctyField || !ctyField.values || ctyField.values.length === 0) {
                 const uniqueCountries = new Set();
@@ -2176,96 +2219,87 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                     };
                 }
             }
+        }
 
-            if (!catField || !catField.values || catField.values.length === 0) {
-                const uniqueCats = new Set();
-                recordsToInspect.forEach(r => {
-                    const raw = (r.Deal_Category__c || r.deal_category || '').trim();
-                    if (raw && raw.toLowerCase() !== 'general' && raw.toLowerCase() !== 'none') {
-                        raw.split(';').forEach(p => {
-                            const trimmed = p.trim();
-                            if (trimmed) uniqueCats.add(trimmed);
-                        });
-                    }
-                });
-                if (uniqueCats.size > 0) {
-                    catField = {
-                        key: 'deal_category',
-                        name: 'Deal Category',
-                        label: 'Deal Category',
-                        values: Array.from(uniqueCats).sort().map(c => ({ label: c, value: c, active: true }))
-                    };
-                }
-            }
+        if (!leadTypeField || !leadTypeField.values || leadTypeField.values.length === 0) {
+            leadTypeField = {
+                key: 'lead_type',
+                name: 'Lead_Type__c',
+                label: 'Lead Type',
+                values: [
+                    { label: 'Buyer', value: 'Buyer', active: true },
+                    { label: 'Seller', value: 'Seller', active: true }
+                ]
+            };
         }
 
         return {
-            category: catField,
-            region: regField,
+            owner: ownerField,
+            leadType: leadTypeField,
             country: ctyField,
             allFields: Object.assign({}, salesforceLeadPicklists, salesforceContactPicklists)
         };
     }
 
     /**
-     * Render the active picklist options for Deal Category, Region, and Country
+     * Render the active picklist options for Buyer & Seller Name, Lead Type, and Country
      */
     function renderPicklistsDropdowns() {
         const meta = getActivePicklistsMeta();
-        if (!meta.category && !meta.region && !meta.country) return;
+        if (!meta.owner && !meta.leadType && !meta.country) return;
 
         // Remember currently checked values
-        const prevCategories = new Set(Array.from(document.querySelectorAll('.filter-category-checkbox:checked')).map(cb => cb.value));
-        const prevRegions = new Set(Array.from(document.querySelectorAll('.filter-region-checkbox:checked')).map(cb => cb.value));
+        const prevOwners = new Set(Array.from(document.querySelectorAll('.filter-owner-checkbox:checked')).map(cb => cb.value));
+        const prevLeadTypes = new Set(Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked')).map(cb => cb.value));
         const prevCountries = new Set(Array.from(document.querySelectorAll('.filter-country-checkbox:checked')).map(cb => cb.value));
 
-        // 1. Deal Category
-        const catField = meta.category;
-        const catContainer = document.querySelector('#menu-filter-category .category-options-list');
-        if (catField && catContainer) {
-            const activeVals = (catField.values || []).filter(v => v.active !== false);
+        // 1. Buyer & Seller Name
+        const ownerField = meta.owner;
+        const ownerContainer = document.querySelector('#menu-filter-owner .owner-options-list');
+        if (ownerField && ownerContainer) {
+            const activeVals = (ownerField.values || []).filter(v => v.active !== false);
             if (activeVals.length > 0) {
                 let html = '';
-                activeVals.forEach((cat, idx) => {
-                    const isChecked = prevCategories.has(cat.value) ? 'checked' : '';
+                activeVals.forEach((opt, idx) => {
+                    const isChecked = prevOwners.has(opt.value) ? 'checked' : '';
                     html += `
-                        <div class="form-check py-1 px-3 d-flex align-items-center gap-2 rounded-2 filter-category-item">
-                            <input class="form-check-input filter-category-checkbox mt-0" type="checkbox"
-                                value="${escapeHtml(cat.value)}" data-label="${escapeHtml(cat.label)}" id="cat-${idx}" ${isChecked} onchange="filterRecipients()">
-                            <label class="form-check-label text-zinc-800" for="cat-${idx}" style="font-size: 0.8125rem; font-weight: 500; cursor: pointer;">
-                                ${escapeHtml(cat.label)}
+                        <div class="form-check py-1 px-3 d-flex align-items-center gap-2 rounded-2 filter-owner-item">
+                            <input class="form-check-input filter-owner-checkbox mt-0" type="checkbox"
+                                value="${escapeHtml(opt.value)}" data-label="${escapeHtml(opt.label)}" id="owner-${idx}" ${isChecked} onchange="filterRecipients()">
+                            <label class="form-check-label text-zinc-800" for="owner-${idx}" style="font-size: 0.8125rem; font-weight: 500; cursor: pointer;">
+                                ${escapeHtml(opt.label)}
                             </label>
                         </div>
                     `;
                 });
-                catContainer.innerHTML = html;
+                ownerContainer.innerHTML = html;
             } else {
-                catContainer.innerHTML = '<div class="text-zinc-400 p-2 text-center" style="font-size: 0.8125rem;">No active categories</div>';
+                ownerContainer.innerHTML = '<div class="text-zinc-400 p-2 text-center" style="font-size: 0.8125rem;">No buyers &amp; sellers available</div>';
             }
         }
 
-        // 2. Region
-        const regField = meta.region;
-        const regContainer = document.querySelector('#menu-filter-region .region-options-list');
-        if (regField && regContainer) {
-            const activeVals = (regField.values || []).filter(v => v.active !== false);
+        // 2. Lead Type
+        const leadTypeField = meta.leadType;
+        const leadTypeContainer = document.querySelector('#menu-filter-lead-type .lead-type-options-list');
+        if (leadTypeField && leadTypeContainer) {
+            const activeVals = (leadTypeField.values || []).filter(v => v.active !== false);
             if (activeVals.length > 0) {
                 let html = '';
-                activeVals.forEach((reg, idx) => {
-                    const isChecked = prevRegions.has(reg.value) ? 'checked' : '';
+                activeVals.forEach((opt, idx) => {
+                    const isChecked = prevLeadTypes.has(opt.value) ? 'checked' : '';
                     html += `
-                        <div class="form-check py-1 px-3 d-flex align-items-center gap-2 rounded-2 filter-region-item">
-                            <input class="form-check-input filter-region-checkbox mt-0" type="checkbox"
-                                value="${escapeHtml(reg.value)}" data-label="${escapeHtml(reg.label)}" id="reg-${idx}" ${isChecked} onchange="filterRecipients()">
-                            <label class="form-check-label text-zinc-800" for="reg-${idx}" style="font-size: 0.8125rem; font-weight: 500; cursor: pointer;">
-                                ${escapeHtml(reg.label)}
+                        <div class="form-check py-1 px-3 d-flex align-items-center gap-2 rounded-2 filter-lead-type-item">
+                            <input class="form-check-input filter-lead-type-checkbox mt-0" type="checkbox"
+                                value="${escapeHtml(opt.value)}" data-label="${escapeHtml(opt.label)}" id="lead-type-${idx}" ${isChecked} onchange="filterRecipients()">
+                            <label class="form-check-label text-zinc-800" for="lead-type-${idx}" style="font-size: 0.8125rem; font-weight: 500; cursor: pointer;">
+                                ${escapeHtml(opt.label)}
                             </label>
                         </div>
                     `;
                 });
-                regContainer.innerHTML = html;
+                leadTypeContainer.innerHTML = html;
             } else {
-                regContainer.innerHTML = '<div class="text-zinc-400 p-2 text-center" style="font-size: 0.8125rem;">No active regions</div>';
+                leadTypeContainer.innerHTML = '<div class="text-zinc-400 p-2 text-center" style="font-size: 0.8125rem;">No lead types available</div>';
             }
         }
 
@@ -2312,10 +2346,10 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
         }
 
         // Re-apply any active search filter after options are dynamically rendered
-        const catSearch = document.getElementById('search-filter-category');
-        if (catSearch) filterDropdownMenuOptions(catSearch, 'menu-filter-category', '.filter-category-item');
-        const regSearch = document.getElementById('search-filter-region');
-        if (regSearch) filterDropdownMenuOptions(regSearch, 'menu-filter-region', '.filter-region-item');
+        const ownerSearch = document.getElementById('search-filter-owner');
+        if (ownerSearch) filterDropdownMenuOptions(ownerSearch, 'menu-filter-owner', '.filter-owner-item');
+        const leadTypeSearch = document.getElementById('search-filter-lead-type');
+        if (leadTypeSearch) filterDropdownMenuOptions(leadTypeSearch, 'menu-filter-lead-type', '.filter-lead-type-item');
         const ctySearch = document.getElementById('search-filter-country');
         if (ctySearch) filterDropdownMenuOptions(ctySearch, 'menu-filter-country', '.filter-country-item');
 
@@ -2341,59 +2375,38 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
             filtered = records.filter(r => r.object_type === currentCrmTypeFilter);
         }
 
-        // Deal Category Picklist filter (Lead.Deal_Category__c)
-        const activeCategories = Array.from(document.querySelectorAll('.filter-category-checkbox:checked')).map(cb => cb.value.trim().toLowerCase());
-        if (activeCategories.length > 0) {
+        // Buyer & Seller Name filter (owner_name / Custom_Owner__c)
+        const activeOwners = Array.from(document.querySelectorAll('.filter-owner-checkbox:checked')).map(cb => cb.value.trim().toLowerCase());
+        if (activeOwners.length > 0) {
             filtered = filtered.filter(r => {
-                const recVal = (r.Deal_Category__c || r.deal_category || '').trim().toLowerCase();
-                if (!recVal) return false;
-                const recParts = recVal.split(';').map(p => p.trim());
-                return activeCategories.some(ac => recParts.includes(ac) || recVal.includes(ac));
+                const ownerName = (r.owner_name || '').trim().toLowerCase();
+                const customOwner = (r.Custom_Owner__c || r.custom_owner || '').trim().toLowerCase();
+                if (!ownerName && !customOwner) return false;
+                return activeOwners.some(ao => ownerName === ao || customOwner === ao);
             });
-            const checkedLabels = Array.from(document.querySelectorAll('.filter-category-checkbox:checked')).map(cb => cb.dataset.label || cb.value);
-            document.getElementById('label-filter-category').innerText = checkedLabels.length <= 2 
-                ? checkedLabels.join(', ') 
+            const checkedLabels = Array.from(document.querySelectorAll('.filter-owner-checkbox:checked')).map(cb => cb.dataset.label || cb.value);
+            document.getElementById('label-filter-owner').innerText = checkedLabels.length <= 2
+                ? checkedLabels.join(', ')
                 : `${checkedLabels.length} selected`;
         } else {
-            document.getElementById('label-filter-category').innerText = 'All Categories';
+            document.getElementById('label-filter-owner').innerText = 'All Buyers & Sellers';
         }
 
-        // Region Picklist filter (Lead.Region__c / Contact.Region_Acc__c)
-        const activeRegions = Array.from(document.querySelectorAll('.filter-region-checkbox:checked')).map(cb => cb.value.trim().toLowerCase());
-        if (activeRegions.length > 0) {
+        // Lead Type filter (Buyer / Seller via lead_type / Lead_Type__c)
+        const activeLeadTypes = Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked')).map(cb => cb.value.trim().toLowerCase());
+        if (activeLeadTypes.length > 0) {
             filtered = filtered.filter(r => {
-                const recVal = (r.Region_Acc__c || r.Region__c || r.region || '').trim().toLowerCase();
-                const recCountry = (r.MailingCountry || r.Country_Custom__c || r.country || '').trim().toLowerCase();
-                if (!recVal && !recCountry) return false;
-
-                if (activeRegions.includes(recVal)) return true;
-
-                // Smart matching for compound region "Far East Asia + Southeast Asia Countries + Latin America"
-                for (const ar of activeRegions) {
-                    if (ar.includes('+') || ar.includes('far east')) {
-                        const parts = ar.split('+').map(p => p.trim());
-                        if (parts.some(p => recVal === p || recVal.includes(p) || (p.includes('latin america') && (recVal === 'latam' || recVal.includes('latin america'))))) {
-                            return true;
-                        }
-                        const compoundCountries = [
-                            'japan', 'china', 'hong kong', 'taiwan', 'south korea', 'korea',
-                            'singapore', 'malaysia', 'thailand', 'vietnam', 'viet nam', 'philippines', 'indonesia',
-                            'brazil', 'mexico', 'colombia', 'argentina', 'chile', 'peru', 'panama', 'costa rica',
-                            'uruguay', 'paraguay', 'ecuador', 'bolivia', 'venezuela', 'guatemala'
-                        ];
-                        if (compoundCountries.some(c => recCountry.includes(c) || recVal.includes(c))) {
-                            return true;
-                        }
-                    }
-                }
-                return false;
+                const rawVal = (r.Lead_Type__c || r.lead_type || '').trim();
+                if (!rawVal) return false;
+                const tokens = rawVal.split(/[;,]+/).map(v => v.trim().toLowerCase()).filter(Boolean);
+                return activeLeadTypes.some(lt => tokens.includes(lt) || rawVal.toLowerCase() === lt);
             });
-            const checkedLabels = Array.from(document.querySelectorAll('.filter-region-checkbox:checked')).map(cb => cb.dataset.label || cb.value);
-            document.getElementById('label-filter-region').innerText = checkedLabels.length <= 2 
-                ? checkedLabels.join(', ') 
+            const checkedLabels = Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked')).map(cb => cb.dataset.label || cb.value);
+            document.getElementById('label-filter-lead-type').innerText = checkedLabels.length <= 2
+                ? checkedLabels.join(', ')
                 : `${checkedLabels.length} selected`;
         } else {
-            document.getElementById('label-filter-region').innerText = 'All Regions';
+            document.getElementById('label-filter-lead-type').innerText = 'All Lead Types';
         }
 
         // Country Picklist filter (Lead.Country_Custom__c / Contact.MailingCountry)
@@ -2449,19 +2462,18 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
 
             const emailText = r.email ? ` &bull; <span class="text-indigo-600 font-monospace" style="font-size: 0.775rem;">${escapeHtml(r.email)}</span>` : '';
             const companyText = r.company ? ` &bull; <span class="text-zinc-600">${escapeHtml(r.company)}</span>` : '';
-            const ownerText = r.owner_name ? ` &bull; <span class="text-zinc-500">Owner: ${escapeHtml(r.owner_name)}</span>` : '';
-            const catVal = r.Deal_Category__c || r.deal_category || 'None';
-            const regVal = r.Region_Acc__c || r.Region__c || r.region || 'None';
+            const ownerVal = r.owner_name || r.Custom_Owner__c || r.custom_owner || 'None';
+            const leadTypeVal = r.Lead_Type__c || r.lead_type || 'None';
             const cntVal = r.MailingCountry || r.Country_Custom__c || r.country || 'None';
-            const detailsText = `<div class="text-zinc-500 mt-0.5" style="font-size: 0.74rem;">Category: <span class="text-zinc-800 fw-medium">${escapeHtml(catVal)}</span> &bull; Region: <span class="text-zinc-800 fw-medium">${escapeHtml(regVal)}</span> &bull; Country: <span class="text-zinc-800 fw-medium">${escapeHtml(cntVal)}</span>${ownerText}</div>`;
+            const detailsText = `<div class="text-zinc-500 mt-0.5" style="font-size: 0.74rem;">Lead Type: <span class="text-zinc-800 fw-medium">${escapeHtml(leadTypeVal)}</span> &bull; Country: <span class="text-zinc-800 fw-medium">${escapeHtml(cntVal)}</span> &bull; Buyer &amp; Seller: <span class="text-zinc-800 fw-medium">${escapeHtml(ownerVal)}</span></div>`;
 
             html += `
                 <li class="list-group-item d-flex align-items-center py-2.5 px-3 recipient-row" data-id="${r.id}">
                     <input class="form-check-input me-3 rec-checkbox mt-0" type="checkbox" value="${r.id}" ${isChecked} onchange="handleSelect(this)">
                     <div style="font-size: 0.8125rem;" class="flex-grow-1">
-                        <div class="fw-semibold text-zinc-900">${typeBadge}${escapeHtml(r.name || (r.first_name + ' ' + r.last_name))}${companyText}${emailText}${vBadge}${warning}</div>
+                        <div class="fw-semibold text-zinc-900">${typeBadge}${escapeHtml(r.name || ((r.first_name || '') + ' ' + (r.last_name || '')).trim() || r.email || 'Unnamed Record')}${companyText}${emailText}${vBadge}${warning}</div>
                         ${detailsText}
-                        <div class="text-zinc-400 font-monospace" style="font-size: 0.71rem;">SF ID: ${r.id}</div>
+                        <div class="text-zinc-400 font-monospace" style="font-size: 0.71rem;">SF ID: ${escapeHtml(r.id)}</div>
                     </div>
                 </li>
             `;
@@ -2515,8 +2527,8 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                 return;
             }
             payload.recipient_ids = Array.from(selectedRecords);
-            payload.selected_deal_categories = Array.from(document.querySelectorAll('.filter-category-checkbox:checked')).map(cb => cb.value);
-            payload.selected_regions = Array.from(document.querySelectorAll('.filter-region-checkbox:checked')).map(cb => cb.value);
+            payload.selected_buyer_sellers = Array.from(document.querySelectorAll('.filter-owner-checkbox:checked')).map(cb => cb.value);
+            payload.selected_lead_types = Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked')).map(cb => cb.value);
             payload.selected_countries = Array.from(document.querySelectorAll('.filter-country-checkbox:checked')).map(cb => cb.value);
         } else {
             const pastedEl = document.getElementById('pasted-emails');
@@ -2663,8 +2675,8 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                     return;
                 }
                 recipient_ids.forEach(id => formData.append('recipient_ids[]', id));
-                Array.from(document.querySelectorAll('.filter-category-checkbox:checked')).forEach(cb => formData.append('selected_deal_categories[]', cb.value));
-                Array.from(document.querySelectorAll('.filter-region-checkbox:checked')).forEach(cb => formData.append('selected_regions[]', cb.value));
+                Array.from(document.querySelectorAll('.filter-owner-checkbox:checked')).forEach(cb => formData.append('selected_buyer_sellers[]', cb.value));
+                Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked')).forEach(cb => formData.append('selected_lead_types[]', cb.value));
                 Array.from(document.querySelectorAll('.filter-country-checkbox:checked')).forEach(cb => formData.append('selected_countries[]', cb.value));
             } else {
                 const pastedText = document.getElementById('pasted-emails').value;
@@ -2706,8 +2718,8 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                     return;
                 }
                 payload.recipient_ids = recipient_ids;
-                payload.selected_deal_categories = Array.from(document.querySelectorAll('.filter-category-checkbox:checked')).map(cb => cb.value);
-                payload.selected_regions = Array.from(document.querySelectorAll('.filter-region-checkbox:checked')).map(cb => cb.value);
+                payload.selected_buyer_sellers = Array.from(document.querySelectorAll('.filter-owner-checkbox:checked')).map(cb => cb.value);
+                payload.selected_lead_types = Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked')).map(cb => cb.value);
                 payload.selected_countries = Array.from(document.querySelectorAll('.filter-country-checkbox:checked')).map(cb => cb.value);
             } else {
                 const pastedText = document.getElementById('pasted-emails').value;
@@ -3346,7 +3358,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
         });
 
         // Autofocus dropdown search input on open
-        ['btn-filter-category', 'btn-filter-region', 'btn-filter-country'].forEach(btnId => {
+        ['btn-filter-owner', 'btn-filter-lead-type', 'btn-filter-country'].forEach(btnId => {
             const btn = document.getElementById(btnId);
             if (btn && btn.parentElement) {
                 btn.parentElement.addEventListener('shown.bs.dropdown', function () {

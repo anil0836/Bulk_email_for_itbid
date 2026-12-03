@@ -39,13 +39,10 @@ class SalesforceLeadAdminController extends Controller
 
         $customOwner = $request->input('custom_owner');
 
-        $user = $request->user() ?: \Illuminate\Support\Facades\Auth::user() ?: \App\Models\User::find(session('user_id'));
-
         $hasLeadsTable = Schema::hasTable('salesforce_leads');
         if ($hasLeadsTable) {
             $query = SalesforceLead::query()
                 ->with(['owner', 'primeOwner', 'salesforceOwner'])
-                ->forUser($user)
                 ->search($search)
                 ->filterStatus($status)
                 ->filterLeadSource($leadSource)
@@ -59,7 +56,7 @@ class SalesforceLeadAdminController extends Controller
                 ->paginate($perPage)
                 ->withQueryString();
 
-            $totalLocalLeads = SalesforceLead::forUser($user)->count();
+            $totalLocalLeads = SalesforceLead::count();
 
             $statuses = SalesforceLead::whereNotNull('status')
                 ->where('status', '!=', '')
@@ -126,10 +123,7 @@ class SalesforceLeadAdminController extends Controller
             abort(404, 'Lead not found.');
         }
 
-        $user = $request->user() ?: \Illuminate\Support\Facades\Auth::user() ?: \App\Models\User::find(session('user_id'));
-
         $lead = SalesforceLead::with(['owner', 'primeOwner', 'salesforceOwner', 'campaignMembers.campaign'])
-            ->forUser($user)
             ->where(function ($q) use ($id) {
                 if (is_numeric($id)) {
                     $q->where('id', (int)$id)->orWhere('salesforce_id', (string)$id);
@@ -140,7 +134,7 @@ class SalesforceLeadAdminController extends Controller
             ->first();
 
         if (!$lead) {
-            abort(404, 'Lead not found or access denied.');
+            abort(404, 'Lead not found.');
         }
 
         if ($request->wantsJson() || $request->ajax()) {
@@ -163,12 +157,11 @@ class SalesforceLeadAdminController extends Controller
      */
     public function syncStatus(Request $request): JsonResponse
     {
-        $user = $request->user() ?: \Illuminate\Support\Facades\Auth::user() ?: \App\Models\User::find(session('user_id'));
         $latestSync = Schema::hasTable('salesforce_sync_logs')
             ? SalesforceSyncLog::orderByDesc('started_at')->first()
             : null;
         $totalLocalLeads = Schema::hasTable('salesforce_leads')
-            ? SalesforceLead::forUser($user)->count()
+            ? SalesforceLead::count()
             : 0;
 
         return response()->json([

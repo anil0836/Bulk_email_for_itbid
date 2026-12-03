@@ -899,66 +899,13 @@
             </li>
             @endif
 
-            @if($canSeeCrmDirectory)
-            <!-- CRM Directory Dropdown Menu -->
-            <li class="nav-item">
-                <a class="nav-link sidebar-dropdown-toggle {{ $isSalesforceActive ? 'active-parent' : 'collapsed' }}"
-                    href="#collapseSalesforce" data-bs-toggle="collapse" data-bs-target="#collapseSalesforce"
-                    role="button" aria-expanded="{{ $isSalesforceActive ? 'true' : 'false' }}"
-                    aria-controls="collapseSalesforce">
-                    <span class="sidebar-dropdown-label">
-                        <i class="bi bi-people"></i>
-                        <span>CRM Directory</span>
-                    </span>
-                    <i class="bi bi-chevron-down sidebar-chevron"></i>
-                </a>
-                <div class="collapse {{ $isSalesforceActive ? 'show' : '' }}" id="collapseSalesforce">
-                    <ul class="nav flex-column sidebar-submenu">
-                        <li class="nav-item">
-                            <a class="nav-link {{ request()->routeIs('admin.salesforce_leads*') ? 'active' : '' }}"
-                                href="{{ route('admin.salesforce_leads.index') }}">
-                                <i class="bi bi-funnel"></i> Synced Leads
-                            </a>
-                        </li>
-                        {{-- <li class="nav-item">
-                            <a class="nav-link {{ request()->routeIs('admin.salesforce_accounts*') ? 'active' : '' }}"
-                                href="{{ route('admin.salesforce_accounts.index') }}">
-                                <i class="bi bi-buildings"></i> Synced Accounts
-                            </a>
-                        </li> --}}
-                        <li class="nav-item">
-                            <a class="nav-link {{ request()->routeIs('admin.salesforce_contacts*') ? 'active' : '' }}"
-                                href="{{ route('admin.salesforce_contacts.index') }}">
-                                <i class="bi bi-person-rolodex"></i> Synced Contacts
-                            </a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link {{ request()->routeIs('admin.salesforce_users*') ? 'active' : '' }}"
-                                href="{{ route('admin.salesforce_users.index') }}">
-                                <i class="bi bi-person-gear"></i> Synced Standard Users
-                            </a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link {{ request()->routeIs('admin.salesforce_sf_users*') ? 'active' : '' }}"
-                                href="{{ route('admin.salesforce_sf_users.index') }}">
-                                <i class="bi bi-person-badge"></i> Synced SF Users (SF_User__c)
-                            </a>
-                        </li>
-                    </ul>
-                </div>
-            </li>
-            @endif
+
             @endif
 
             <li class="my-2">
                 <hr class="sidebar-divider">
             </li>
-            {{-- <li class="nav-item">
-                <a class="nav-link {{ request()->routeIs('simulator_view') ? 'active' : '' }}"
-                    href="{{ route('simulator_view') }}">
-                    <i class="bi bi-terminal"></i> Client Simulator
-                </a>
-            </li> --}}
+
         </ul>
     </aside>
 

@@ -158,6 +158,16 @@ class PabblyWebhookService
         $region = $payload['data']['region'] ?? ($payload['data']['state'] ?? ($payload['data']['subscriber']['state'] ?? ($payload['region'] ?? ($payload['state'] ?? null))));
         $city = $payload['data']['city'] ?? ($payload['data']['subscriber']['city'] ?? ($payload['city'] ?? null));
 
+        if (!$country) {
+            $webhookIp = $payload['data']['ip'] ?? ($payload['ip'] ?? null);
+            $ipGeo = $this->sfService->geolocateIpAddress($webhookIp);
+            if (!empty($ipGeo['country'])) {
+                $country = $ipGeo['country'];
+                $region = $region ?: ($ipGeo['region'] ?? null);
+                $city = $city ?: ($ipGeo['city'] ?? null);
+            }
+        }
+
         if (!$country || !$city) {
             $resolved = $this->resolveRecipientLocation($log);
             $country = $country ?: ($resolved['country'] ?? null);

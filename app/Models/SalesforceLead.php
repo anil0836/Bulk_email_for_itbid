@@ -27,6 +27,7 @@ class SalesforceLead extends Model
         'lead_source',
         'industry',
         'Deal_Category__c',
+        'lead_type',
         'status',
         'is_converted',
         'street',

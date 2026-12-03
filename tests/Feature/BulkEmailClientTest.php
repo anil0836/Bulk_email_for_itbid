@@ -853,7 +853,7 @@ class BulkEmailClientTest extends TestCase
         $resBulk->assertSee('id="reply-to"', false);
     }
 
-    public function test_campaign_new_view_contains_all_54_deal_categories(): void
+    public function test_campaign_new_view_has_buyer_seller_lead_type_and_country_filters(): void
     {
         $admin = User::where('username', 'admin')->first();
 
@@ -862,24 +862,24 @@ class BulkEmailClientTest extends TestCase
             ->get('/campaign/new');
 
         $res->assertStatus(200);
-        $res->assertSee('Deal Category');
+        $res->assertSee('Buyer &amp; Seller Name', false);
+        $res->assertSee('All Buyers &amp; Sellers', false);
+        $res->assertSee('>Lead Type<', false);
+        $res->assertSee('All Lead Types', false);
+        $res->assertSee('>Buyer<', false);
+        $res->assertSee('>Seller<', false);
+        $res->assertSee('Country', false);
+        $res->assertSee('All Countries', false);
+        $res->assertSee('id="btn-filter-owner"', false);
+        $res->assertSee('id="btn-filter-lead-type"', false);
+        $res->assertSee('id="btn-filter-country"', false);
 
-        $categories = [
-            'AC Adaptors', 'AIO', 'Audio Accessories', 'Bar Code Scanner', 'Barebone/Scrap Desktops',
-            'Barebone/Scrap Laptops', 'Cable Assemblies', 'Camera', 'CCTV/DVR', 'Chromebook',
-            'CPU', 'CPU Fan', 'Desktop C2D', 'Desktop I Series', 'Docking Stations',
-            'Energy Audit Equipment', 'E-Scrap', 'Fax machine', 'Gaming PC/Consoles', 'HDD',
-            'HighEnd Desktops', 'HighEnd Laptops', 'iMac', 'iPads', 'iPhones', 'IP Phone',
-            'Keyboard', 'Laptop C2D', 'Laptop I Series', 'LCD', 'MacBooks', 'MacMini',
-            'Memory', 'Mobiles', 'Mouse', 'Networking Equipment', 'Phone', 'POS',
-            'Power Cable', 'Printers', 'RAM', 'Router', 'Servers / Rack Servers', 'Solar Panel',
-            'Speakers', 'Stylus', 'Switch Board', 'Tablet', 'Thin Clients', 'Toner/Cartridges',
-            'Video Cards', 'Wearables', 'Workstation', 'Other',
-        ];
-
-        foreach ($categories as $cat) {
-            $res->assertSee($cat);
-        }
+        $res->assertDontSee('>Deal Category<', false);
+        $res->assertDontSee('>Region<', false);
+        $res->assertDontSee('All Categories', false);
+        $res->assertDontSee('All Regions', false);
+        $res->assertDontSee('id="btn-filter-category"', false);
+        $res->assertDontSee('id="btn-filter-region"', false);
     }
 
     public function test_campaign_creation_persists_default_reply_to_support_email(): void

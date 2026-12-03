@@ -175,7 +175,7 @@
                                 </div>
                             </td>
                             <td>
-                                @if($contact->account)
+                                @if(($hasAccountsTable ?? false) && $contact->account)
                                     <a href="{{ route('admin.salesforce_accounts.index', ['search' => $contact->account->name]) }}" class="text-decoration-none fw-medium text-zinc-900 d-inline-flex align-items-center gap-1 text-truncate" style="max-width: 170px;" title="{{ $contact->account->name }}">
                                         <i class="bi bi-building text-zinc-400"></i> {{ $contact->account->name }}
                                     </a>

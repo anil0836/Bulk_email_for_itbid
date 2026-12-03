@@ -29,12 +29,11 @@ class SalesforceContactAdminController extends Controller
             $perPage = 25;
         }
 
-        $user = $request->user() ?: \Illuminate\Support\Facades\Auth::user() ?: \App\Models\User::find(session('user_id'));
+        $hasAccountsTable = Schema::hasTable('salesforce_accounts');
 
         if (Schema::hasTable('salesforce_contacts')) {
             $query = SalesforceContact::query()
-                ->with(['account', 'owner', 'primeOwner', 'salesforceOwner'])
-                ->forUser($user)
+                ->with(SalesforceContact::safeRelations($hasAccountsTable))
                 ->search($search)
                 ->filterLeadSource($leadSource)
                 ->filterCustomOwner($customOwner)
@@ -47,7 +46,7 @@ class SalesforceContactAdminController extends Controller
                 ->paginate($perPage)
                 ->withQueryString();
 
-            $totalLocalContacts = SalesforceContact::forUser($user)->count();
+            $totalLocalContacts = SalesforceContact::count();
 
             $leadSources = SalesforceContact::whereNotNull('lead_source')
                 ->where('lead_source', '!=', '')
@@ -102,6 +101,7 @@ class SalesforceContactAdminController extends Controller
             'selectedPrimeOwner' => $primeOwnerId,
             'selectedSfUserId' => $sfUserId,
             'perPage' => $perPage,
+            'hasAccountsTable' => $hasAccountsTable,
         ]);
     }
 
@@ -110,14 +110,13 @@ class SalesforceContactAdminController extends Controller
      */
     public function syncStatus(Request $request): JsonResponse
     {
-        $user = $request->user() ?: \Illuminate\Support\Facades\Auth::user() ?: \App\Models\User::find(session('user_id'));
         $latestSync = Schema::hasTable('salesforce_sync_logs')
             ? SalesforceSyncLog::where('object_type', 'Contact')
                 ->orderByDesc('started_at')
                 ->first()
             : null;
         $totalLocalContacts = Schema::hasTable('salesforce_contacts')
-            ? SalesforceContact::forUser($user)->count()
+            ? SalesforceContact::count()
             : 0;
 
         return response()->json([

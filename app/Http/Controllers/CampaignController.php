@@ -204,10 +204,10 @@ class CampaignController extends Controller
                 continue;
             }
 
-            $recEmail = $record['email'];
-            $recName = !empty($record['name']) ? $record['name'] : trim("{$record['first_name']} {$record['last_name']}");
+            $recEmail = trim((string) ($record['email'] ?? ''));
+            $recName = !empty($record['name']) ? $record['name'] : trim(($record['first_name'] ?? '') . ' ' . ($record['last_name'] ?? ''));
 
-            if (isset($seenEmails[$recEmail])) {
+            if ($recEmail !== '' && isset($seenEmails[$recEmail])) {
                 $duplicates[] = [
                     'id' => $recId,
                     'name' => $recName,
@@ -218,7 +218,9 @@ class CampaignController extends Controller
                 continue;
             }
 
-            $seenEmails[$recEmail] = true;
+            if ($recEmail !== '') {
+                $seenEmails[$recEmail] = true;
+            }
 
             $recordSummary = [
                 'id' => $record['id'],
@@ -466,6 +468,7 @@ class CampaignController extends Controller
         $approvedRecords = [];
         $blockedRecords = [];
         $seenEmails = [];
+        $allowUncachedNetworkGeo = (count($recipientIds) + count($recipientEmails)) <= 10;
 
         foreach ($recipientIds as $recId) {
             [$isEligible, $reason, $record] = $this->sfService->checkRecipientEligibility($recId, $appUsername);
@@ -474,17 +477,27 @@ class CampaignController extends Controller
                 continue;
             }
 
-            $recEmail = $record['email'];
+            $recEmail = trim((string) ($record['email'] ?? ''));
             $recObj = $record['object_type'] ?? 'Lead';
             $recOwner = $record['owner_id'] ?? 'unknown_owner';
 
-            if (isset($seenEmails[$recEmail])) {
+            if ($recEmail !== '' && isset($seenEmails[$recEmail])) {
                 $blockedRecords[] = [$recId, 'COMPLIANCE_RULE', $recObj, $recOwner, $recEmail, $record, null];
                 continue;
             }
-            $seenEmails[$recEmail] = true;
+            if ($recEmail !== '') {
+                $seenEmails[$recEmail] = true;
+            }
 
             if ($isEligible) {
+                if (empty($record['country']) && $recEmail !== '') {
+                    $inferredGeo = $this->sfService->inferLocationFromEmailDomain($recEmail, true, $allowUncachedNetworkGeo);
+                    if (!empty($inferredGeo['country'])) {
+                        $record['country'] = $inferredGeo['country'];
+                        $record['region'] = $record['region'] ?: ($inferredGeo['region'] ?? '');
+                        $record['city'] = $record['city'] ?: ($inferredGeo['city'] ?? '');
+                    }
+                }
                 $approvedRecords[] = $record;
             } else {
                 $blockedRecords[] = [$recId, $reason, $recObj, $recOwner, $recEmail, $record, null];
@@ -518,13 +531,18 @@ class CampaignController extends Controller
 
             $seenEmails[$normalizedEmail] = true;
             $rawId = 'RAW_' . substr(md5($normalizedEmail), 0, 15);
+            $matchedCrm = $this->sfService->getSalesforceRecordByEmail($email);
+            $geoFallback = !empty($matchedCrm['country']) ? $matchedCrm : ($this->sfService->inferLocationFromEmailDomain($email, true, $allowUncachedNetworkGeo) ?? []);
             $approvedRecords[] = [
                 'id' => $rawId,
                 'local_id' => null,
                 'name' => $email,
                 'email' => $email,
-                'company' => '',
+                'company' => $matchedCrm['company'] ?? '',
                 'object_type' => 'Contact',
+                'country' => $geoFallback['country'] ?? '',
+                'region' => $geoFallback['region'] ?? '',
+                'city' => $geoFallback['city'] ?? '',
                 'owner_id' => $user->salesforce_id ?? $appUsername,
                 'salesforce_owner_id' => $user->salesforce_id ?? null,
                 'prime_owner_id' => null,
@@ -947,20 +965,29 @@ class CampaignController extends Controller
 
         $type = $request->input('type', 'all');
         $search = $request->input('search');
-        $limit = (int) $request->input('limit', 1000);
+        $requestedLimit = $request->input('limit');
+        $limit = ($requestedLimit !== null && $requestedLimit !== '' && (int) $requestedLimit > 0)
+            ? (int) $requestedLimit
+            : null;
+        $accountLimit = $limit ?? 1000;
 
         $results = [];
 
-        // 1. Leads
+        // 1. Leads (Show all leads from database across every user without 1,000-record cap)
         if (in_array($type, ['all', 'Lead', 'lead', 'leads']) && Schema::hasTable('salesforce_leads')) {
             $leadsQuery = SalesforceLead::query()
-                ->with(['owner', 'primeOwner', 'salesforceOwner'])
-                ->forUser($user);
+                ->with(['owner', 'primeOwner', 'salesforceOwner']);
             if ($search) {
                 $leadsQuery->search($search);
             }
 
-            $leads = $leadsQuery->orderBy('salesforce_updated_at', 'desc')->limit($limit)->get();
+            $leadsQuery->orderBy('salesforce_updated_at', 'desc')
+                ->orderBy('id', 'desc');
+            if ($limit !== null) {
+                $leadsQuery->limit($limit);
+            }
+
+            $leads = $leadsQuery->get();
             foreach ($leads as $l) {
                 $ownerName = $l->owner_name ?: ($l->salesforceOwner ? $l->salesforceOwner->name : ($l->owner ? $l->owner->name : ($l->primeOwner ? $l->primeOwner->name : '')));
                 $ownerEmail = $l->owner_email ?: ($l->salesforceOwner ? $l->salesforceOwner->emp_email : ($l->owner ? $l->owner->email : ($l->primeOwner ? $l->primeOwner->emp_email : '')));
@@ -968,8 +995,9 @@ class CampaignController extends Controller
                     $reg = $raw['Region__c'] ?? ($l->Region__c ?? ($l->state ?: 'Global'));
                     $cty = $raw['Country_Custom__c'] ?? ($l->Country_Custom__c ?? ($l->country ?: ''));
                     $cat = $l->Deal_Category__c ?: ($raw['Deal_Category__c'] ?? ($l->industry ?: 'General'));
+                    $leadType = $this->sfService->resolveLeadType($l);
                     $results[] = [
-                        'id' => $l->salesforce_id,
+                        'id' => $l->salesforce_id ?: (string) $l->id,
                         'local_id' => $l->id,
                         'object_type' => 'Lead',
                         'first_name' => $l->first_name ?: '',
@@ -990,6 +1018,8 @@ class CampaignController extends Controller
                         'consent_status' => 'valid',
                         'deal_category' => $cat,
                         'Deal_Category__c' => $cat,
+                        'lead_type' => $leadType,
+                        'Lead_Type__c' => $leadType,
                         'region' => $reg,
                         'Region__c' => $reg,
                         'country' => $cty,
@@ -1000,27 +1030,34 @@ class CampaignController extends Controller
             }
         }
 
-        // 2. Contacts
+        // 2. Contacts (Show all contacts from database across every user without 1,000-record cap)
         if (in_array($type, ['all', 'Contact', 'contact', 'contacts']) && Schema::hasTable('salesforce_contacts')) {
+            $hasAccountsTable = Schema::hasTable('salesforce_accounts');
             $contactsQuery = SalesforceContact::query()
-                ->with(['owner', 'primeOwner', 'salesforceOwner', 'account'])
-                ->forUser($user);
+                ->with(SalesforceContact::safeRelations($hasAccountsTable));
             if ($search) {
                 $contactsQuery->search($search);
             }
 
-            $contacts = $contactsQuery->orderBy('salesforce_updated_at', 'desc')->limit($limit)->get();
+            $contactsQuery->orderBy('salesforce_updated_at', 'desc')
+                ->orderBy('id', 'desc');
+            if ($limit !== null) {
+                $contactsQuery->limit($limit);
+            }
+
+            $contacts = $contactsQuery->get();
             foreach ($contacts as $c) {
                 $ownerName = $c->owner_name ?: ($c->salesforceOwner ? $c->salesforceOwner->name : ($c->owner ? $c->owner->name : ($c->primeOwner ? $c->primeOwner->name : '')));
                 $ownerEmail = $c->owner_email ?: ($c->salesforceOwner ? $c->salesforceOwner->emp_email : ($c->owner ? $c->owner->email : ($c->primeOwner ? $c->primeOwner->emp_email : '')));
-                $company = $c->account ? $c->account->name : '';
+                $company = ($hasAccountsTable && $c->account) ? $c->account->name : '';
                 $raw = is_array($c->raw_data) ? $c->raw_data : [];
                 $cat = $c->Deal_Category__c ?: ($raw['Deal_Category__c'] ?? ($c->department ?: ''));
                 $reg = $c->Region_Acc__c ?: ($raw['Region_Acc__c'] ?? ($c->mailing_state ?: ''));
                 $cty = $c->mailing_country ?: ($raw['MailingCountry'] ?? '');
+                $leadType = $this->sfService->resolveLeadType($c);
 
                 $results[] = [
-                    'id' => $c->salesforce_id,
+                    'id' => $c->salesforce_id ?: (string) $c->id,
                     'local_id' => $c->id,
                     'object_type' => 'Contact',
                     'first_name' => $c->first_name ?: '',
@@ -1041,13 +1078,15 @@ class CampaignController extends Controller
                     'consent_status' => 'valid',
                     'deal_category' => $cat,
                     'Deal_Category__c' => $cat,
+                    'lead_type' => $leadType,
+                    'Lead_Type__c' => $leadType,
                     'region' => $reg,
                     'Region_Acc__c' => $reg,
                     'Region__c' => $reg,
                     'country' => $cty,
                     'MailingCountry' => $cty,
                     'Country_Custom__c' => $cty,
-                    'mailing_country_code' => $c->raw_data['MailingCountryCode'] ?? '',
+                    'mailing_country_code' => $raw['MailingCountryCode'] ?? '',
                     'custom_owner' => $c->Custom_Owner__c ?: '',
                     'Custom_Owner__c' => $c->Custom_Owner__c ?: '',
                 ];
@@ -1070,7 +1109,7 @@ class CampaignController extends Controller
                 });
             }
 
-            $accounts = $accountsQuery->orderBy('salesforce_updated_at', 'desc')->limit($limit)->get();
+            $accounts = $accountsQuery->orderBy('salesforce_updated_at', 'desc')->limit($accountLimit)->get();
             foreach ($accounts as $a) {
                 $ownerName = $a->owner_name ?: ($a->owner ? $a->owner->name : ($a->primeOwner ? $a->primeOwner->name : ''));
                 $results[] = [

@@ -194,10 +194,16 @@
     <div class="row g-4 mb-4">
         <div class="col-12">
             <div class="card">
-                <div class="card-header d-flex align-items-center justify-content-between">
-                    <span class="fw-semibold text-zinc-900"><i class="bi bi-geo-alt me-1.5 text-zinc-500"></i> Email
-                        Delivery & Telemetry Map</span>
-                    <span class="badge bg-secondary-soft">Global Dispatch Locations</span>
+                <div class="card-header d-flex align-items-center justify-content-between flex-wrap gap-2">
+                    <span class="fw-semibold text-zinc-900"><i class="bi bi-geo-alt me-1.5 text-zinc-500"></i> Email Delivery & Telemetry Map</span>
+                    <div class="d-flex align-items-center flex-wrap gap-2" style="font-size: 0.72rem;">
+                        <span class="d-inline-flex align-items-center gap-1 text-zinc-600"><span class="rounded-circle d-inline-block" style="width: 8px; height: 8px; background: #16a34a;"></span> Delivered/Sent</span>
+                        <span class="d-inline-flex align-items-center gap-1 text-zinc-600"><span class="rounded-circle d-inline-block" style="width: 8px; height: 8px; background: #4f46e5;"></span> Opened</span>
+                        <span class="d-inline-flex align-items-center gap-1 text-zinc-600"><span class="rounded-circle d-inline-block" style="width: 8px; height: 8px; background: #d97706;"></span> Queued</span>
+                        <span class="d-inline-flex align-items-center gap-1 text-zinc-600"><span class="rounded-circle d-inline-block" style="width: 8px; height: 8px; background: #e11d48;"></span> Bounced/Failed</span>
+                        <span class="d-inline-flex align-items-center gap-1 text-zinc-600"><span class="rounded-circle d-inline-block" style="width: 8px; height: 8px; background: #0284c7;"></span> Direct/Pending Geo</span>
+                        <span class="badge bg-secondary-soft">Global Dispatch Locations</span>
+                    </div>
                 </div>
                 <div class="card-body p-3">
                     <div id="geo-map"></div>
@@ -212,8 +218,7 @@
         <div class="col-md-5">
             <div class="card h-100">
                 <div class="card-header d-flex align-items-center justify-content-between">
-                    <span class="fw-semibold text-zinc-900"><i class="bi bi-compass me-1.5 text-zinc-500"></i> Top
-                        Delivery & Engagement Hubs</span>
+                    <span class="fw-semibold text-zinc-900"><i class="bi bi-compass me-1.5 text-zinc-500"></i> Top Delivery & Engagement Hubs</span>
                 </div>
                 <div class="card-body p-0">
                     <div class="table-responsive border-0" style="max-height: 380px;">
@@ -442,8 +447,33 @@
         "RU": [61.5240, 105.3188],
         "RUS": [61.5240, 105.3188],
         "RUSSIA": [61.5240, 105.3188],
+        "BG": [42.7339, 25.4858],
+        "BGR": [42.7339, 25.4858],
+        "BULGARIA": [42.7339, 25.4858],
+        "PT": [39.3999, -8.2245],
+        "PRT": [39.3999, -8.2245],
+        "PORTUGAL": [39.3999, -8.2245],
+        "AT": [47.5162, 14.5501],
+        "AUT": [47.5162, 14.5501],
+        "AUSTRIA": [47.5162, 14.5501],
+        "CZ": [49.8175, 15.4730],
+        "CZE": [49.8175, 15.4730],
+        "CZECH REPUBLIC": [49.8175, 15.4730],
+        "CZECHIA": [49.8175, 15.4730],
+        "RO": [45.9432, 24.9668],
+        "ROU": [45.9432, 24.9668],
+        "ROMANIA": [45.9432, 24.9668],
+        "GR": [39.0742, 21.8243],
+        "GRC": [39.0742, 21.8243],
+        "GREECE": [39.0742, 21.8243],
+        "TR": [38.9637, 35.2433],
+        "TUR": [38.9637, 35.2433],
+        "TURKEY": [38.9637, 35.2433],
+        "UA": [48.3794, 31.1656],
+        "UKR": [48.3794, 31.1656],
+        "UKRAINE": [48.3794, 31.1656],
 
-        // Asia / Pacific
+        // Asia / Pacific & Middle East
         "IN": [20.5937, 78.9629],
         "IND": [20.5937, 78.9629],
         "INDIA": [20.5937, 78.9629],
@@ -485,9 +515,20 @@
         "CN": [35.8617, 104.1954],
         "CHN": [35.8617, 104.1954],
         "CHINA": [35.8617, 104.1954],
+        "HK": [22.3193, 114.1694],
+        "HONG KONG": [22.3193, 114.1694],
+        "TW": [23.6978, 120.9605],
+        "TAIWAN": [23.6978, 120.9605],
+        "KR": [35.9078, 127.7669],
+        "SOUTH KOREA": [35.9078, 127.7669],
         "SA": [23.8859, 45.0792],
         "SAU": [23.8859, 45.0792],
         "SAUDI ARABIA": [23.8859, 45.0792],
+        "QA": [25.3548, 51.1839],
+        "QATAR": [25.3548, 51.1839],
+        "YE": [15.5527, 48.5164],
+        "YEM": [15.5527, 48.5164],
+        "YEMEN": [15.5527, 48.5164],
         "LA": [19.8563, 102.4955],
         "LAOS": [19.8563, 102.4955],
         "LAO PEOPLE'S DEMOCRATIC REPUBLIC": [19.8563, 102.4955],
@@ -513,6 +554,9 @@
         "KE": [-0.0236, 37.9062],
         "KEN": [-0.0236, 37.9062],
         "KENYA": [-0.0236, 37.9062],
+        "UG": [1.3733, 32.2903],
+        "UGA": [1.3733, 32.2903],
+        "UGANDA": [1.3733, 32.2903],
         "ZW": [-19.0154, 29.1549],
         "ZWE": [-19.0154, 29.1549],
         "ZIMBABWE": [-19.0154, 29.1549],
@@ -526,21 +570,53 @@
 
     const cityCoords = {
         "SAN FRANCISCO": [37.7749, -122.4194],
+        "SAN JOSE": [37.3382, -121.8863],
+        "HAWTHORNE": [33.9164, -118.3526],
+        "MOUNTAIN VIEW": [37.3861, -122.0839],
+        "REDMOND": [47.6740, -122.1215],
+        "SEATTLE": [47.6062, -122.3321],
         "NEW YORK": [40.7128, -74.0060],
         "BROOKLYN": [40.6782, -73.9442],
         "LOS ANGELES": [34.0522, -118.2437],
         "CHICAGO": [41.8781, -87.6298],
+        "DALLAS": [32.7767, -96.7970],
+        "AUSTIN": [30.2672, -97.7431],
+        "CONVERSE": [29.5180, -98.3161],
+        "SAINT HEDWIG": [29.4233, -98.2275],
         "LONDON": [51.5074, -0.1278],
+        "MANCHESTER": [53.4808, -2.2426],
+        "CHESTER": [53.1934, -2.8931],
         "PARIS": [48.8566, 2.3522],
         "FRANKFURT": [50.1109, 8.6821],
+        "FRANKFURT AM MAIN": [50.1109, 8.6821],
         "BERLIN": [52.5200, 13.4050],
+        "AMSTERDAM": [52.3676, 4.9041],
+        "BRUSSELS": [50.8503, 4.3517],
+        "ZURICH": [47.3769, 8.5417],
+        "GENEVA": [46.2044, 6.1432],
+        "ROME": [41.9028, 12.4964],
+        "MILAN": [45.4642, 9.1900],
+        "MADRID": [40.4168, -3.7038],
+        "MOSTOLES": [40.3223, -3.8650],
+        "MÓSTOLES": [40.3223, -3.8650],
         "TORONTO": [43.6532, -79.3832],
         "SYDNEY": [-33.8688, 151.2093],
         "MELBOURNE": [-37.8136, 144.9631],
         "TOKYO": [35.6762, 139.6503],
+        "SAGAMIHARA": [35.5712, 139.3733],
+        "SAGAMIHARA CHUO WARD": [35.5712, 139.3733],
+        "SINGAPORE": [1.3521, 103.8198],
         "MUMBAI": [19.0760, 72.8777],
         "DELHI": [28.6139, 77.2090],
+        "NEW DELHI": [28.6139, 77.2090],
+        "NOIDA": [28.5355, 77.3910],
+        "GURUGRAM": [28.4595, 77.0266],
+        "GURGAON": [28.4595, 77.0266],
         "BENGALURU": [12.9716, 77.5946],
+        "PUNE": [18.5204, 73.8567],
+        "CHENNAI": [13.0827, 80.2707],
+        "HYDERABAD": [17.3850, 78.4867],
+        "AHMEDABAD": [23.0225, 72.5714],
         "SAO PAULO": [-23.5505, -46.6333],
         "SÃO PAULO": [-23.5505, -46.6333],
         "SHARJAH": [25.3463, 55.4209],
@@ -550,25 +626,36 @@
         "TUY HÒA": [13.0882, 109.3090],
         "ANTWERPEN": [51.2194, 4.4025],
         "CHANDLER": [33.3062, -111.8413],
+        "NAIROBI": [-1.2921, 36.8219],
     };
 
+    function stableCoordJitter(seedStr, scale) {
+        let hash = 0;
+        for (let i = 0; i < seedStr.length; i++) {
+            hash = ((hash << 5) - hash) + seedStr.charCodeAt(i);
+            hash |= 0;
+        }
+        const latNorm = ((hash & 0xffff) / 65535) - 0.5;
+        const lngNorm = (((hash >>> 16) & 0xffff) / 65535) - 0.5;
+        return [latNorm * scale, lngNorm * scale];
+    }
+
     function resolveLocationCoords(city, country) {
+        const seed = `${city || ''}|${country || ''}`;
         if (city) {
             const cleanCity = city.trim().toUpperCase();
             if (cityCoords[cleanCity]) {
                 const base = cityCoords[cleanCity];
-                const jitterLat = (Math.random() - 0.5) * 0.15;
-                const jitterLng = (Math.random() - 0.5) * 0.15;
-                return [base[0] + jitterLat, base[1] + jitterLng];
+                const [jLat, jLng] = stableCoordJitter(seed, 0.12);
+                return [base[0] + jLat, base[1] + jLng];
             }
         }
         if (country) {
             const cleanCountry = country.trim().toUpperCase();
             if (countryCoords[cleanCountry]) {
                 const base = countryCoords[cleanCountry];
-                const jitterLat = (Math.random() - 0.5) * 1.8;
-                const jitterLng = (Math.random() - 0.5) * 1.8;
-                return [base[0] + jitterLat, base[1] + jitterLng];
+                const [jLat, jLng] = stableCoordJitter(seed, 0.9);
+                return [base[0] + jLat, base[1] + jLng];
             }
         }
         return null;
@@ -622,7 +709,10 @@
         loadDashboardData();
     }
 
-    function loadDashboardData() {
+    function loadDashboardData(resetMapBounds = true) {
+        if (resetMapBounds) {
+            hasFittedMapBounds = false;
+        }
         const startDate = document.getElementById('start-date').value;
         const endDate = document.getElementById('end-date').value;
         const campaignId = document.getElementById('filter-campaign').value;
@@ -673,7 +763,7 @@
                 document.getElementById('stat-clickrate').textContent = (Number(data.counters.click_rate) || 0).toFixed(2) + '%';
                 document.getElementById('stat-unsub').textContent = (Number(data.counters.unsubscribe_rate) || 0).toFixed(2) + '%';
 
-                renderGeoData(data.geo_data);
+                renderGeoData(data.geo_data, data.unlocated_summary, data.default_dispatch_country);
                 renderCampaignList(data.recent_campaigns);
                 renderDeviceBreakdown(data.device_breakdown);
                 renderLinkClicks(data.link_clicks);
@@ -718,30 +808,84 @@
         tbody.innerHTML = html;
     }
 
-    function renderGeoData(geoData) {
+    let hasFittedMapBounds = false;
+
+    function resolveGeoMarkerColor(row) {
+        if (row.is_unresolved) return '#0284c7';
+        const delivered = Number(row.delivered_count || 0);
+        const opens = Number(row.open_count || 0);
+        const failed = Number(row.failed_count || 0) + Number(row.bounced_count || 0);
+        const queued = Number(row.queued_count || 0);
+
+        if (failed > 0 && delivered === 0) return '#e11d48';
+        if (queued > 0 && delivered === 0) return '#d97706';
+        if (opens > 0) return '#4f46e5';
+        return '#16a34a';
+    }
+
+    function buildGeoStatusBadgesHtml(row) {
+        const lines = [];
+        const delivered = Number(row.delivered_count || 0);
+        const opens = Number(row.open_count || 0);
+        const queued = Number(row.queued_count || 0);
+        const bounced = Number(row.bounced_count || 0);
+        const failed = Number(row.failed_count || 0);
+        const unsub = Number(row.unsubscribed_count || 0);
+        const spam = Number(row.spam_count || 0);
+
+        lines.push(`<div style="font-size: 0.78rem; color: #16a34a; margin-bottom: 2px;"><i class="bi bi-check-circle me-1"></i> Delivered / Sent: <b>${delivered}</b></div>`);
+        lines.push(`<div style="font-size: 0.78rem; color: #4f46e5; margin-bottom: 2px;"><i class="bi bi-envelope-open me-1"></i> Opened: <b>${opens}</b></div>`);
+        if (queued > 0) lines.push(`<div style="font-size: 0.78rem; color: #d97706; margin-bottom: 2px;"><i class="bi bi-clock me-1"></i> Queued: <b>${queued}</b></div>`);
+        if (bounced > 0) lines.push(`<div style="font-size: 0.78rem; color: #e11d48; margin-bottom: 2px;"><i class="bi bi-arrow-return-left me-1"></i> Bounced: <b>${bounced}</b></div>`);
+        if (failed > 0) lines.push(`<div style="font-size: 0.78rem; color: #dc2626; margin-bottom: 2px;"><i class="bi bi-exclamation-octagon me-1"></i> Failed: <b>${failed}</b></div>`);
+        if (unsub > 0) lines.push(`<div style="font-size: 0.78rem; color: #71717a; margin-bottom: 2px;"><i class="bi bi-person-x me-1"></i> Unsubscribed: <b>${unsub}</b></div>`);
+        if (spam > 0) lines.push(`<div style="font-size: 0.78rem; color: #71717a;"><i class="bi bi-shield-exclamation me-1"></i> Spam: <b>${spam}</b></div>`);
+        return lines.join('');
+    }
+
+    function renderGeoData(geoData, unlocatedSummary = null, defaultDispatchCountry = 'India') {
         markerGroup.clearLayers();
         const tableBody = document.getElementById('geo-table-body');
-        if (!geoData || geoData.length === 0) {
+        const rows = Array.isArray(geoData) ? [...geoData] : [];
+        const fallbackHubCountry = (defaultDispatchCountry || 'India').trim() || 'India';
+
+        if (unlocatedSummary && Number(unlocatedSummary.total_count || 0) > 0) {
+            rows.push(Object.assign({
+                country: fallbackHubCountry,
+                region: '',
+                city: '',
+                is_unresolved: true,
+                label: `${fallbackHubCountry} (Direct Send — Geo Pending)`
+            }, unlocatedSummary));
+        }
+
+        if (rows.length === 0) {
             tableBody.innerHTML = '<tr><td colspan="3" class="text-center text-muted py-4">No delivery geolocation logs available.</td></tr>';
             return;
         }
 
         let html = '';
-        geoData.forEach(row => {
+        const markerBounds = [];
+
+        rows.forEach(row => {
+            const isUnresolved = !!row.is_unresolved;
             const city = row.city ? String(row.city).trim() : '';
             const region = row.region ? String(row.region).trim() : '';
             const country = row.country ? String(row.country).trim() : '';
 
             const parts = [city, region, country].filter(p => p && p !== 'Global' && p !== 'null');
-            const locName = parts.length > 0 ? parts.join(', ') : (country || 'Unknown Hub');
+            const locName = isUnresolved
+                ? (row.label || `${fallbackHubCountry} (Direct Send — Geo Pending)`)
+                : (parts.length > 0 ? parts.join(', ') : (country || 'Unknown Hub'));
 
-            const delivered = parseInt(row.delivered_count) || (parseInt(row.total_count) || 0);
-            const opens = parseInt(row.open_count) || 0;
+            const delivered = Number.isFinite(Number(row.delivered_count)) ? Number(row.delivered_count) : 0;
+            const opens = Number.isFinite(Number(row.open_count)) ? Number(row.open_count) : 0;
+            const totalCount = Number.isFinite(Number(row.total_count)) ? Number(row.total_count) : (delivered + opens);
 
             html += `
                 <tr>
                     <td class="ps-4">
-                        <i class="bi bi-geo-alt text-zinc-400 me-2"></i>
+                        <i class="bi ${isUnresolved ? 'bi-broadcast text-sky-600' : 'bi-geo-alt text-zinc-400'} me-2"></i>
                         <span class="text-zinc-900 fw-medium">${escapeHtml(locName)}</span>
                     </td>
                     <td class="text-center">
@@ -753,34 +897,50 @@
                 </tr>
             `;
 
-            const coords = resolveLocationCoords(city, country);
+            const coords = isUnresolved
+                ? (resolveLocationCoords('unresolved_local_hub', fallbackHubCountry) || countryCoords['INDIA'])
+                : resolveLocationCoords(city, country);
             if (coords) {
-                const radius = Math.min(14, Math.max(5, Math.sqrt(delivered + opens) * 2.2));
+                const fillColor = resolveGeoMarkerColor(row);
+                const radius = Math.min(16, Math.max(6, Math.sqrt(Math.max(1, totalCount)) * 2.4));
                 const marker = L.circleMarker(coords, {
                     radius: radius,
-                    fillColor: '#09090b',
+                    fillColor: fillColor,
                     color: '#ffffff',
                     weight: 2,
                     opacity: 1,
-                    fillOpacity: 0.85
+                    fillOpacity: 0.9,
+                    dashArray: isUnresolved ? '3, 3' : null
                 });
 
+                const tooltipText = `${locName} • Sent/Deliv: ${delivered}, Opened: ${opens}` +
+                    (Number(row.queued_count || 0) > 0 ? `, Queued: ${row.queued_count}` : '') +
+                    ((Number(row.bounced_count || 0) + Number(row.failed_count || 0)) > 0
+                        ? `, Failed/Bounced: ${Number(row.bounced_count || 0) + Number(row.failed_count || 0)}`
+                        : '');
+
+                marker.bindTooltip(escapeHtml(tooltipText), { direction: 'top', offset: [0, -6] });
                 marker.bindPopup(`
-                    <div style="min-width: 140px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 2px 0;">
-                        <div style="font-weight: 600; font-size: 0.85rem; margin-bottom: 4px; color: #09090b;">${escapeHtml(locName)}</div>
-                        <div style="font-size: 0.78rem; color: #16a34a; margin-bottom: 2px;">
-                            <i class="bi bi-check-circle me-1"></i> Delivered: <b>${delivered}</b>
-                        </div>
-                        <div style="font-size: 0.78rem; color: #2563eb;">
-                            <i class="bi bi-envelope-open me-1"></i> Opened: <b>${opens}</b>
-                        </div>
+                    <div style="min-width: 175px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 2px 0;">
+                        <div style="font-weight: 600; font-size: 0.85rem; margin-bottom: 6px; color: #09090b;">${escapeHtml(locName)}</div>
+                        ${buildGeoStatusBadgesHtml(row)}
                     </div>
                 `);
 
                 marker.addTo(markerGroup);
+                markerBounds.push(coords);
             }
         });
         tableBody.innerHTML = html;
+
+        if (!hasFittedMapBounds && markerBounds.length > 0 && myMap) {
+            if (markerBounds.length === 1) {
+                myMap.setView(markerBounds[0], 4);
+            } else {
+                myMap.fitBounds(L.latLngBounds(markerBounds), { padding: [35, 35], maxZoom: 4 });
+            }
+            hasFittedMapBounds = true;
+        }
     }
 
     function renderCampaignList(campaigns) {
@@ -908,8 +1068,8 @@
     window.onload = function() {
         initMap();
         loadCampaignDropdown();
-        loadDashboardData();
-        setInterval(loadDashboardData, 10000);
+        loadDashboardData(true);
+        setInterval(() => loadDashboardData(false), 10000);
     };
 </script>
 @endsection

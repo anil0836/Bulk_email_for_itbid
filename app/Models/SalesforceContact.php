@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\Schema;
 
 class SalesforceContact extends Model
 {
@@ -22,6 +23,7 @@ class SalesforceContact extends Model
         'title',
         'department',
         'Deal_Category__c',
+        'lead_type',
         'email',
         'phone',
         'mobile_phone',
@@ -56,6 +58,28 @@ class SalesforceContact extends Model
         'last_owner_verified_at' => 'datetime',
         'raw_data' => 'array',
     ];
+
+    /**
+     * Resolve eager-loadable relationship names whose backing tables exist.
+     *
+     * @return string[]
+     */
+    public static function safeRelations(bool $includeAccount = true): array
+    {
+        $relations = [];
+        if ($includeAccount && Schema::hasTable('salesforce_accounts')) {
+            $relations[] = 'account';
+        }
+        if (Schema::hasTable('salesforce_users')) {
+            $relations[] = 'owner';
+        }
+        if (Schema::hasTable('salesforce_sf_users')) {
+            $relations[] = 'primeOwner';
+            $relations[] = 'salesforceOwner';
+        }
+
+        return $relations;
+    }
 
     /**
      * Relationship: Salesforce Account this contact belongs to

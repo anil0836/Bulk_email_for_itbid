@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class DashboardController extends Controller
 {
@@ -197,29 +198,10 @@ class DashboardController extends Controller
             'unsubscribe_rate' => $unsubRate,
         ];
 
-        // 2. Geolocation Delivery & Engagement Metrics
-        $geoQuery = DB::table('recipient_logs')
-            ->join('campaigns', 'recipient_logs.campaign_id', '=', 'campaigns.id')
-            ->leftJoin('recipient_opens', 'recipient_opens.recipient_log_id', '=', 'recipient_logs.id')
-            ->whereNotNull('recipient_logs.country')
-            ->where('recipient_logs.country', '!=', '')
-            ->whereIn('recipient_logs.delivery_status', $sentStatuses);
-        $applyFilters($geoQuery);
-
-        $geoData = $geoQuery
-            ->select(
-                'recipient_logs.country',
-                'recipient_logs.region',
-                'recipient_logs.city',
-                DB::raw("COUNT(DISTINCT CASE WHEN recipient_logs.delivery_status IN ('sent', 'delivered', 'opened', 'unsubscribed') THEN recipient_logs.id END) as delivered_count"),
-                DB::raw("COUNT(DISTINCT CASE WHEN recipient_opens.id IS NOT NULL OR recipient_logs.delivery_status = 'opened' THEN recipient_logs.id END) as open_count"),
-                DB::raw("COUNT(DISTINCT recipient_logs.id) as total_count")
-            )
-            ->groupBy('recipient_logs.country', 'recipient_logs.region', 'recipient_logs.city')
-            ->orderByDesc(DB::raw("COUNT(DISTINCT CASE WHEN recipient_logs.delivery_status IN ('sent', 'delivered', 'opened', 'unsubscribed') THEN recipient_logs.id END)"))
-            ->orderByDesc(DB::raw("COUNT(DISTINCT CASE WHEN recipient_opens.id IS NOT NULL OR recipient_logs.delivery_status = 'opened' THEN recipient_logs.id END)"))
-            ->get()
-            ->toArray();
+        // 2. Geolocation Delivery & Engagement Metrics (across all active sending lifecycle statuses + CRM/open fallbacks)
+        $geoDataResult = $this->buildGeoAndStatusSummary($applyFilters);
+        $geoData = $geoDataResult['geo_data'];
+        $unlocatedSummary = $geoDataResult['unlocated_summary'];
 
         // 3. Volumetric Trend Chart (Daily sending volumes)
         $chartQuery = DB::table('recipient_logs')
@@ -301,6 +283,8 @@ class DashboardController extends Controller
         return response()->json([
             'counters' => $counters,
             'geo_data' => $geoData,
+            'unlocated_summary' => $unlocatedSummary,
+            'default_dispatch_country' => app(\App\Services\SalesforceService::class)->resolveDefaultDispatchCountry(),
             'chart_data' => $chartData,
             'timeline_data' => $timelineData,
             'recent_campaigns' => $recentCampaigns,
@@ -449,5 +433,310 @@ class DashboardController extends Controller
             } catch (\Throwable) {
             }
         }
+    }
+
+    /**
+     * Build geolocation delivery & engagement hubs plus unresolved dispatch status summary.
+     */
+    protected function buildGeoAndStatusSummary(callable $applyFilters): array
+    {
+        $activeStatuses = [
+            'queued', 'scheduled', 'pending_approval', 'pending_line_manager', 'pending_manager',
+            'sent', 'delivered', 'opened', 'unsubscribed', 'bounce', 'spam_complaint', 'failed',
+        ];
+
+        $logsQuery = DB::table('recipient_logs')
+            ->join('campaigns', 'recipient_logs.campaign_id', '=', 'campaigns.id')
+            ->whereIn('recipient_logs.delivery_status', $activeStatuses);
+        $applyFilters($logsQuery);
+
+        $logs = $logsQuery
+            ->select(
+                'recipient_logs.id',
+                'recipient_logs.email',
+                'recipient_logs.salesforce_record_id',
+                'recipient_logs.salesforce_object',
+                'recipient_logs.delivery_status',
+                'recipient_logs.country',
+                'recipient_logs.region',
+                'recipient_logs.city'
+            )
+            ->get();
+
+        $unlocatedSummary = $this->emptyGeoBucket('', '', '', true);
+        if ($logs->isEmpty()) {
+            return ['geo_data' => [], 'unlocated_summary' => $unlocatedSummary];
+        }
+
+        $logIds = $logs->pluck('id')->all();
+        $openLogsMap = [];
+        $openGeoMap = [];
+
+        if (Schema::hasTable('recipient_opens')) {
+            foreach (array_chunk($logIds, 500) as $idChunk) {
+                $opens = DB::table('recipient_opens')
+                    ->whereIn('recipient_log_id', $idChunk)
+                    ->orderByDesc('id')
+                    ->get(['recipient_log_id', 'country', 'region', 'city']);
+
+                foreach ($opens as $openRow) {
+                    $openLogsMap[$openRow->recipient_log_id] = true;
+                    if (!isset($openGeoMap[$openRow->recipient_log_id]) && !empty(trim((string) $openRow->country))) {
+                        $openGeoMap[$openRow->recipient_log_id] = [
+                            'country' => trim((string) $openRow->country),
+                            'region' => trim((string) ($openRow->region ?? '')),
+                            'city' => trim((string) ($openRow->city ?? '')),
+                        ];
+                    }
+                }
+            }
+        }
+
+        $sfService = app(\App\Services\SalesforceService::class);
+        [$byRecordId, $byEmail, $byDomain] = $this->resolveCrmLocationLookups($logs, $sfService);
+
+        $grouped = [];
+        $uncachedNetworkLookups = 0;
+        foreach ($logs as $log) {
+            $country = trim((string) ($log->country ?? ''));
+            $region = trim((string) ($log->region ?? ''));
+            $city = trim((string) ($log->city ?? ''));
+            $wasUnsetInLog = ($country === '');
+
+            if ($country === '' && isset($openGeoMap[$log->id])) {
+                $country = $openGeoMap[$log->id]['country'];
+                $region = $openGeoMap[$log->id]['region'];
+                $city = $openGeoMap[$log->id]['city'];
+            }
+
+            if ($country === '') {
+                $recId = (string) ($log->salesforce_record_id ?? '');
+                $emailKey = strtolower(trim((string) ($log->email ?? '')));
+                $domain = $sfService->extractEmailDomain($log->email);
+
+                $fallback = null;
+                if ($recId !== '' && isset($byRecordId[$recId])) {
+                    $fallback = $byRecordId[$recId];
+                } elseif ($emailKey !== '' && isset($byEmail[$emailKey])) {
+                    $fallback = $byEmail[$emailKey];
+                } elseif ($domain && $sfService->isCorporateEmailDomain($domain) && isset($byDomain[$domain])) {
+                    $fallback = $byDomain[$domain];
+                } elseif ($emailKey !== '') {
+                    $wasCached = $domain && \Illuminate\Support\Facades\Cache::has('geo_domain_mx_v1:' . strtolower($domain));
+                    $allowNetwork = $uncachedNetworkLookups < 15;
+                    $fallback = $sfService->inferLocationFromEmailDomain($log->email, false, $allowNetwork);
+                    if (!$wasCached && $allowNetwork && $domain && $sfService->isCorporateEmailDomain($domain)) {
+                        $uncachedNetworkLookups++;
+                    }
+                }
+
+                if ($fallback) {
+                    $country = $fallback['country'];
+                    $region = $region !== '' ? $region : $fallback['region'];
+                    $city = $city !== '' ? $city : $fallback['city'];
+                }
+            }
+
+            if ($wasUnsetInLog && $country !== '') {
+                DB::table('recipient_logs')->where('id', $log->id)->update([
+                    'country' => $country,
+                    'region' => $region !== '' ? $region : null,
+                    'city' => $city !== '' ? $city : null,
+                ]);
+            }
+
+            $isOpened = $log->delivery_status === 'opened' || !empty($openLogsMap[$log->id]);
+
+            if ($country === '') {
+                $this->accumulateGeoStatusCounts($unlocatedSummary, $log->delivery_status, $isOpened);
+                continue;
+            }
+
+            $groupKey = strtolower($country) . '|' . strtolower($region) . '|' . strtolower($city);
+            if (!isset($grouped[$groupKey])) {
+                $grouped[$groupKey] = $this->emptyGeoBucket($country, $region, $city, false);
+            }
+            $this->accumulateGeoStatusCounts($grouped[$groupKey], $log->delivery_status, $isOpened);
+        }
+
+        $geoData = array_values($grouped);
+        usort($geoData, function (array $a, array $b) {
+            return [$b['delivered_count'], $b['open_count'], $b['total_count']]
+                <=> [$a['delivered_count'], $a['open_count'], $a['total_count']];
+        });
+
+        return [
+            'geo_data' => $geoData,
+            'unlocated_summary' => $unlocatedSummary,
+        ];
+    }
+
+    /**
+     * Batch-load CRM geolocation maps keyed by Salesforce ID, lowercase email, and corporate domain.
+     */
+    protected function resolveCrmLocationLookups($logs, \App\Services\SalesforceService $sfService): array
+    {
+        $byRecordId = [];
+        $byEmail = [];
+        $byDomain = [];
+
+        $recordIds = $logs->pluck('salesforce_record_id')->filter(fn ($v) => !empty($v) && $v !== 'N/A' && !str_starts_with((string) $v, 'RAW_'))->unique()->values()->all();
+        $emails = $logs->pluck('email')->filter()->map(fn ($e) => strtolower(trim((string) $e)))->unique()->values()->all();
+        $corpDomains = collect($emails)
+            ->map(fn ($e) => $sfService->extractEmailDomain($e))
+            ->filter(fn ($d) => $d && $sfService->isCorporateEmailDomain($d))
+            ->unique()
+            ->values()
+            ->all();
+
+        if (empty($recordIds) && empty($emails) && empty($corpDomains)) {
+            return [$byRecordId, $byEmail, $byDomain];
+        }
+
+        $storeGeo = function (?string $recId, ?string $email, ?string $country, ?string $region, ?string $city) use (&$byRecordId, &$byEmail, &$byDomain, $sfService): void {
+            $c = trim((string) ($country ?? ''));
+            if ($c === '') {
+                return;
+            }
+            $entry = [
+                'country' => $c,
+                'region' => trim((string) ($region ?? '')),
+                'city' => trim((string) ($city ?? '')),
+            ];
+            if (!empty($recId) && !isset($byRecordId[$recId])) {
+                $byRecordId[$recId] = $entry;
+            }
+            $em = strtolower(trim((string) ($email ?? '')));
+            if ($em !== '' && !isset($byEmail[$em])) {
+                $byEmail[$em] = $entry;
+            }
+            $domain = $sfService->extractEmailDomain($em);
+            if ($domain && $sfService->isCorporateEmailDomain($domain) && !isset($byDomain[$domain])) {
+                $byDomain[$domain] = $entry;
+            }
+        };
+
+        $applyLookupFilters = function ($q, string $idCol, string $emailCol) use ($recordIds, $emails, $corpDomains): void {
+            if (!empty($recordIds)) {
+                $q->whereIn($idCol, $recordIds);
+            }
+            if (!empty($emails)) {
+                $placeholders = implode(',', array_fill(0, count($emails), '?'));
+                $q->orWhereRaw("LOWER({$emailCol}) IN ({$placeholders})", $emails);
+            }
+            foreach ($corpDomains as $domain) {
+                $q->orWhereRaw("LOWER({$emailCol}) LIKE ?", ['%@' . $domain]);
+            }
+        };
+
+        if (Schema::hasTable('salesforce_leads')) {
+            $leads = DB::table('salesforce_leads')
+                ->where(fn ($q) => $applyLookupFilters($q, 'salesforce_id', 'email'))
+                ->whereNotNull('country')
+                ->where('country', '!=', '')
+                ->get(['salesforce_id', 'email', 'country', 'state', 'city']);
+
+            foreach ($leads as $l) {
+                $storeGeo($l->salesforce_id, $l->email, $l->country, $l->state, $l->city);
+            }
+        }
+
+        if (Schema::hasTable('salesforce_contacts')) {
+            $query = DB::table('salesforce_contacts')
+                ->where(fn ($q) => $applyLookupFilters($q, 'salesforce_contacts.salesforce_id', 'salesforce_contacts.email'));
+
+            if (Schema::hasTable('salesforce_accounts')) {
+                $contacts = $query
+                    ->leftJoin('salesforce_accounts', 'salesforce_contacts.account_id', '=', 'salesforce_accounts.salesforce_id')
+                    ->get([
+                        'salesforce_contacts.salesforce_id',
+                        'salesforce_contacts.email',
+                        'salesforce_contacts.mailing_country',
+                        'salesforce_contacts.mailing_state',
+                        'salesforce_contacts.mailing_city',
+                        'salesforce_accounts.billing_country',
+                        'salesforce_accounts.billing_state',
+                        'salesforce_accounts.billing_city',
+                    ]);
+                foreach ($contacts as $c) {
+                    $storeGeo(
+                        $c->salesforce_id,
+                        $c->email,
+                        $c->mailing_country ?: $c->billing_country,
+                        $c->mailing_state ?: $c->billing_state,
+                        $c->mailing_city ?: $c->billing_city
+                    );
+                }
+            } else {
+                $contacts = $query->get(['salesforce_id', 'email', 'mailing_country', 'mailing_state', 'mailing_city']);
+                foreach ($contacts as $c) {
+                    $storeGeo($c->salesforce_id, $c->email, $c->mailing_country, $c->mailing_state, $c->mailing_city);
+                }
+            }
+        }
+
+        if (Schema::hasTable('salesforce_mock_records')) {
+            $mocks = DB::table('salesforce_mock_records')
+                ->where(fn ($q) => $applyLookupFilters($q, 'id', 'email'))
+                ->whereNotNull('country')
+                ->where('country', '!=', '')
+                ->get(['id', 'email', 'country', 'region']);
+
+            foreach ($mocks as $m) {
+                $storeGeo($m->id, $m->email, $m->country, $m->region, '');
+            }
+        }
+
+        return [$byRecordId, $byEmail, $byDomain];
+    }
+
+    /**
+     * Create an initialized geo/status bucket structure.
+     */
+    protected function emptyGeoBucket(string $country, string $region, string $city, bool $isUnresolved): array
+    {
+        return [
+            'country' => $country,
+            'region' => $region,
+            'city' => $city,
+            'is_unresolved' => $isUnresolved,
+            'delivered_count' => 0,
+            'open_count' => 0,
+            'sent_count' => 0,
+            'confirmed_delivered_count' => 0,
+            'queued_count' => 0,
+            'bounced_count' => 0,
+            'failed_count' => 0,
+            'unsubscribed_count' => 0,
+            'spam_count' => 0,
+            'total_count' => 0,
+        ];
+    }
+
+    /**
+     * Increment email sending status counters for a geo/status bucket.
+     */
+    protected function accumulateGeoStatusCounts(array &$bucket, string $status, bool $isOpened): void
+    {
+        $bucket['total_count']++;
+
+        if (in_array($status, ['sent', 'delivered', 'opened', 'unsubscribed'], true)) {
+            $bucket['delivered_count']++;
+        }
+        if ($isOpened) {
+            $bucket['open_count']++;
+        }
+
+        match ($status) {
+            'sent' => $bucket['sent_count']++,
+            'delivered' => $bucket['confirmed_delivered_count']++,
+            'bounce' => $bucket['bounced_count']++,
+            'failed' => $bucket['failed_count']++,
+            'unsubscribed' => $bucket['unsubscribed_count']++,
+            'spam_complaint' => $bucket['spam_count']++,
+            default => in_array($status, ['queued', 'scheduled', 'pending_approval', 'pending_line_manager', 'pending_manager'], true)
+                ? $bucket['queued_count']++
+                : null,
+        };
     }
 }

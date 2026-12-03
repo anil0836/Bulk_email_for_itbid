@@ -9,6 +9,7 @@ use App\Models\SalesforceContact;
 use App\Models\SalesforceLead;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Schema;
 
 class CampaignMergeFieldService
 {
@@ -149,8 +150,9 @@ class CampaignMergeFieldService
 
         if ($recipient instanceof SalesforceContact) {
             $ownerName = $recipient->owner_name ?: ($recipient->salesforceOwner ? $recipient->salesforceOwner->name : ($recipient->owner ? $recipient->owner->name : ($recipient->primeOwner ? $recipient->primeOwner->name : '')));
-            $company = $recipient->account ? $recipient->account->name : '';
-            $website = $recipient->account ? ($recipient->account->website ?? '') : '';
+            $hasAccount = Schema::hasTable('salesforce_accounts') && $recipient->account;
+            $company = $hasAccount ? $recipient->account->name : '';
+            $website = $hasAccount ? ($recipient->account->website ?? '') : '';
             $fullName = $recipient->name ?: trim("{$recipient->first_name} {$recipient->last_name}");
 
             return [

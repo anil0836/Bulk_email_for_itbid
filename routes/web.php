@@ -23,8 +23,8 @@ use App\Http\Controllers\TrackingController;
 use Illuminate\Support\Facades\Route;
 
 // --- PUBLIC AUTHENTICATION ROUTES ---
-Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
-Route::post('/login', [AuthController::class, 'login'])->name('login.post');
+Route::get('/wa/login', [AuthController::class, 'showLogin'])->name('login');
+Route::post('/wa/login', [AuthController::class, 'login'])->name('login.post');
 Route::get('/logout', [AuthController::class, 'logout'])->name('logout');
 
 // --- PUBLIC EMAIL TRACKING & WEBHOOK ROUTES ---

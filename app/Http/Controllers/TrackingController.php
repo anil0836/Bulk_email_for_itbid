@@ -21,7 +21,7 @@ class TrackingController extends Controller
      */
     public function trackOpen(string $token, Request $request)
     {
-        $ipAddr = $request->ip();
+        $ipAddr = $this->resolveClientIp($request);
         $userAgent = $request->userAgent();
         $simCountry = $request->input('country');
         $simRegion = $request->input('region');
@@ -30,26 +30,72 @@ class TrackingController extends Controller
         $log = RecipientLog::where('tracking_token', $token)->first();
 
         if ($log) {
+            $logUpdates = [];
             if (in_array($log->delivery_status, ['sent', 'delivered'])) {
-                $log->update(['delivery_status' => 'opened']);
+                $logUpdates['delivery_status'] = 'opened';
             }
 
-            $country = $simCountry ?: 'US';
-            $region = $simRegion ?: 'New York';
-            $city = $simCity ?: 'New York';
+            $country = $simCountry;
+            $region = $simRegion;
+            $city = $simCity;
 
-            if (!$simCountry && in_array($ipAddr, ['127.0.0.1', '::1'])) {
-                $geoChoices = [
-                    ['US', 'California', 'Los Angeles'],
-                    ['GB', 'England', 'London'],
-                    ['IN', 'Karnataka', 'Bengaluru'],
-                    ['JP', 'Tokyo', 'Shinjuku'],
-                    ['DE', 'Berlin', 'Berlin'],
-                ];
-                $choice = $geoChoices[$log->id % count($geoChoices)];
-                $country = $choice[0];
-                $region = $choice[1];
-                $city = $choice[2];
+            if (!$country) {
+                $ipGeo = $this->sfService->geolocateIpAddress($ipAddr);
+                if (!empty($ipGeo['country'])) {
+                    $country = $ipGeo['country'];
+                    $region = $region ?: ($ipGeo['region'] ?? '');
+                    $city = $city ?: ($ipGeo['city'] ?? '');
+                }
+            }
+
+            if (!$country) {
+                $country = $log->country;
+                $region = $region ?: $log->region;
+                $city = $city ?: $log->city;
+            }
+
+            if (!$country) {
+                $crmRecord = (!empty($log->salesforce_record_id) && !str_starts_with($log->salesforce_record_id, 'RAW_') && $log->salesforce_record_id !== 'N/A')
+                    ? $this->sfService->getSalesforceRecord($log->salesforce_record_id)
+                    : null;
+                if (!$crmRecord && !empty($log->email)) {
+                    $crmRecord = $this->sfService->getSalesforceRecordByEmail($log->email);
+                }
+                if (!empty($crmRecord['country'])) {
+                    $country = $crmRecord['country'];
+                    $region = $region ?: ($crmRecord['region'] ?? '');
+                    $city = $city ?: ($crmRecord['city'] ?? '');
+                }
+            }
+
+            if (!$country && !empty($log->email)) {
+                $inferred = $this->sfService->inferLocationFromEmailDomain($log->email);
+                if (!empty($inferred['country'])) {
+                    $country = $inferred['country'];
+                    $region = $region ?: ($inferred['region'] ?? '');
+                    $city = $city ?: ($inferred['city'] ?? '');
+                }
+            }
+
+            if (!$country && in_array($ipAddr, ['127.0.0.1', '::1'])) {
+                $country = $this->sfService->resolveDefaultDispatchCountry();
+            }
+
+            $country = $country ?: $this->sfService->resolveDefaultDispatchCountry();
+            $region = $region ?: '';
+            $city = $city ?: '';
+
+            if (empty($log->country) && !empty($country)) {
+                $logUpdates['country'] = $country;
+            }
+            if (empty($log->region) && !empty($region)) {
+                $logUpdates['region'] = $region;
+            }
+            if (empty($log->city) && !empty($city)) {
+                $logUpdates['city'] = $city;
+            }
+            if (!empty($logUpdates)) {
+                $log->update($logUpdates);
             }
 
             RecipientOpen::create([
@@ -137,5 +183,32 @@ class TrackingController extends Controller
         }
 
         return view('tracking.unsubscribed', ['email' => $email, 'success' => false, 'token' => $token]);
+    }
+
+    /**
+     * Resolve client IP address respecting proxy forwarding headers (e.g. ngrok/Cloudflare).
+     */
+    protected function resolveClientIp(Request $request): string
+    {
+        $candidates = [];
+        if ($cfIp = $request->header('CF-Connecting-IP')) {
+            $candidates[] = trim((string) $cfIp);
+        }
+        if ($xff = $request->header('X-Forwarded-For')) {
+            foreach (explode(',', (string) $xff) as $part) {
+                $candidates[] = trim($part);
+            }
+        }
+        if ($realIp = $request->header('X-Real-IP')) {
+            $candidates[] = trim((string) $realIp);
+        }
+
+        foreach ($candidates as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                return $ip;
+            }
+        }
+
+        return (string) ($request->ip() ?: '127.0.0.1');
     }
 }

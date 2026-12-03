@@ -69,7 +69,6 @@
                             </td>
                             <td>
                                 <div style="font-size: 0.775rem;">
-                                    <span class="d-block text-zinc-700"><i class="bi bi-link-45deg text-zinc-400 me-1"></i>Record: <code class="text-zinc-800">${escapeHtml(r.mapped_salesforce_record_id || 'N/A')}</code></span>
                                     <span class="d-block text-zinc-500"><i class="bi bi-person me-1 text-zinc-400"></i>Owner: <strong>${escapeHtml(r.mapped_owner_id || 'unassigned')}</strong></span>
                                 </div>
                             </td>

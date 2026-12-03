@@ -315,69 +315,16 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                                         );
                                         @endphp
 
-                                        <!-- Buyer & Seller Name Multiselect -->
-                                        <div class="col-md-4">
-                                            <label class="form-label mb-1">Buyer &amp; Seller Name</label>
-                                            <div class="dropdown w-100">
-                                                <button
-                                                    class="form-select text-start d-flex justify-content-between align-items-center w-100 py-1.5 px-3"
-                                                    type="button" id="btn-filter-owner" data-bs-toggle="dropdown"
-                                                    aria-expanded="false"
-                                                    style="font-size: 0.8125rem; font-weight: 500;">
-                                                    <span class="text-truncate" id="label-filter-owner">All Buyers &amp; Sellers</span>
-                                                </button>
-                                                <div class="dropdown-menu p-2 shadow-sm border w-100"
-                                                    id="menu-filter-owner" aria-labelledby="btn-filter-owner"
-                                                    style="max-height: 260px; overflow-y: auto;">
-                                                    <div class="px-2 pb-2 border-bottom mb-1"
-                                                        onclick="event.stopPropagation()"
-                                                        onkeydown="event.stopPropagation()">
-                                                        <input type="text" id="search-filter-owner"
-                                                            class="form-control form-control-sm"
-                                                            placeholder="Search buyer or seller..." autocomplete="off"
-                                                            oninput="filterDropdownMenuOptions(this, 'menu-filter-owner', '.filter-owner-item')"
-                                                            onkeyup="filterDropdownMenuOptions(this, 'menu-filter-owner', '.filter-owner-item')"
-                                                            onkeydown="event.stopPropagation()"
-                                                            style="font-size: 0.78rem;">
-                                                    </div>
-                                                    <div class="owner-options-list">
-                                                        @forelse($buyerSellerPicklists as $idx => $ownerOpt)
-                                                        @php
-                                                        $ownerVal = is_array($ownerOpt) ? ($ownerOpt['value'] ?? '') : $ownerOpt;
-                                                        $ownerLabel = is_array($ownerOpt) ? ($ownerOpt['label'] ?? $ownerVal) : $ownerOpt;
-                                                        @endphp
-                                                        <div
-                                                            class="form-check py-1 px-3 d-flex align-items-center gap-2 rounded-2 filter-owner-item">
-                                                            <input class="form-check-input filter-owner-checkbox mt-0"
-                                                                type="checkbox" value="{{ $ownerVal }}"
-                                                                data-label="{{ $ownerLabel }}"
-                                                                id="owner-{{ $idx }}" onchange="filterRecipients()">
-                                                            <label class="form-check-label text-zinc-800"
-                                                                for="owner-{{ $idx }}"
-                                                                style="font-size: 0.8125rem; font-weight: 500; cursor: pointer;">{{ $ownerLabel }}</label>
-                                                        </div>
-                                                        @empty
-                                                        <div class="text-zinc-400 p-2 text-center empty-owner-msg"
-                                                            style="font-size: 0.8125rem;">Loading buyers &amp; sellers...</div>
-                                                        @endforelse
-                                                    </div>
-                                                    <div class="text-zinc-400 p-2 text-center no-matching-options-msg d-none"
-                                                        style="font-size: 0.8125rem; display: none !important;">No
-                                                        matching options found</div>
-                                                </div>
-                                            </div>
-                                        </div>
-
-                                        <!-- Lead Type Multiselect (Buyer / Seller) -->
-                                        <div class="col-md-4">
-                                            <label class="form-label mb-1">Lead Type</label>
+                                        <!-- Type Multiselect (Buyer / Seller) -->
+                                        <div class="col-md-6">
+                                            <label class="form-label mb-1">Type</label>
                                             <div class="dropdown w-100">
                                                 <button
                                                     class="form-select text-start d-flex justify-content-between align-items-center w-100 py-1.5 px-3"
                                                     type="button" id="btn-filter-lead-type" data-bs-toggle="dropdown"
                                                     aria-expanded="false"
                                                     style="font-size: 0.8125rem; font-weight: 500;">
-                                                    <span class="text-truncate" id="label-filter-lead-type">All Lead Types</span>
+                                                    <span class="text-truncate" id="label-filter-lead-type">All Types</span>
                                                 </button>
                                                 <div class="dropdown-menu p-2 shadow-sm border w-100"
                                                     id="menu-filter-lead-type" aria-labelledby="btn-filter-lead-type"
@@ -387,7 +334,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                                                         onkeydown="event.stopPropagation()">
                                                         <input type="text" id="search-filter-lead-type"
                                                             class="form-control form-control-sm"
-                                                            placeholder="Search lead type..." autocomplete="off"
+                                                            placeholder="Search type..." autocomplete="off"
                                                             oninput="filterDropdownMenuOptions(this, 'menu-filter-lead-type', '.filter-lead-type-item')"
                                                             onkeyup="filterDropdownMenuOptions(this, 'menu-filter-lead-type', '.filter-lead-type-item')"
                                                             onkeydown="event.stopPropagation()"
@@ -422,7 +369,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                                         </div>
 
                                         <!-- Country Multiselect (Country_Custom__c) -->
-                                        <div class="col-md-4">
+                                        <div class="col-md-6">
                                             <label class="form-label mb-1">Country</label>
                                             <div class="dropdown w-100">
                                                 <button
@@ -2375,24 +2322,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
             filtered = records.filter(r => r.object_type === currentCrmTypeFilter);
         }
 
-        // Buyer & Seller Name filter (owner_name / Custom_Owner__c)
-        const activeOwners = Array.from(document.querySelectorAll('.filter-owner-checkbox:checked')).map(cb => cb.value.trim().toLowerCase());
-        if (activeOwners.length > 0) {
-            filtered = filtered.filter(r => {
-                const ownerName = (r.owner_name || '').trim().toLowerCase();
-                const customOwner = (r.Custom_Owner__c || r.custom_owner || '').trim().toLowerCase();
-                if (!ownerName && !customOwner) return false;
-                return activeOwners.some(ao => ownerName === ao || customOwner === ao);
-            });
-            const checkedLabels = Array.from(document.querySelectorAll('.filter-owner-checkbox:checked')).map(cb => cb.dataset.label || cb.value);
-            document.getElementById('label-filter-owner').innerText = checkedLabels.length <= 2
-                ? checkedLabels.join(', ')
-                : `${checkedLabels.length} selected`;
-        } else {
-            document.getElementById('label-filter-owner').innerText = 'All Buyers & Sellers';
-        }
-
-        // Lead Type filter (Buyer / Seller via lead_type / Lead_Type__c)
+        // Type filter (Buyer / Seller via lead_type / Lead_Type__c)
         const activeLeadTypes = Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked')).map(cb => cb.value.trim().toLowerCase());
         if (activeLeadTypes.length > 0) {
             filtered = filtered.filter(r => {
@@ -2406,7 +2336,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                 ? checkedLabels.join(', ')
                 : `${checkedLabels.length} selected`;
         } else {
-            document.getElementById('label-filter-lead-type').innerText = 'All Lead Types';
+            document.getElementById('label-filter-lead-type').innerText = 'All Types';
         }
 
         // Country Picklist filter (Lead.Country_Custom__c / Contact.MailingCountry)
@@ -2465,7 +2395,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
             const ownerVal = r.owner_name || r.Custom_Owner__c || r.custom_owner || 'None';
             const leadTypeVal = r.Lead_Type__c || r.lead_type || 'None';
             const cntVal = r.MailingCountry || r.Country_Custom__c || r.country || 'None';
-            const detailsText = `<div class="text-zinc-500 mt-0.5" style="font-size: 0.74rem;">Lead Type: <span class="text-zinc-800 fw-medium">${escapeHtml(leadTypeVal)}</span> &bull; Country: <span class="text-zinc-800 fw-medium">${escapeHtml(cntVal)}</span> &bull; Buyer &amp; Seller: <span class="text-zinc-800 fw-medium">${escapeHtml(ownerVal)}</span></div>`;
+            const detailsText = `<div class="text-zinc-500 mt-0.5" style="font-size: 0.74rem;">Type: <span class="text-zinc-800 fw-medium">${escapeHtml(leadTypeVal)}</span> &bull; Country: <span class="text-zinc-800 fw-medium">${escapeHtml(cntVal)}</span></div>`;
 
             html += `
                 <li class="list-group-item d-flex align-items-center py-2.5 px-3 recipient-row" data-id="${r.id}">
@@ -2473,7 +2403,6 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                     <div style="font-size: 0.8125rem;" class="flex-grow-1">
                         <div class="fw-semibold text-zinc-900">${typeBadge}${escapeHtml(r.name || ((r.first_name || '') + ' ' + (r.last_name || '')).trim() || r.email || 'Unnamed Record')}${companyText}${emailText}${vBadge}${warning}</div>
                         ${detailsText}
-                        <div class="text-zinc-400 font-monospace" style="font-size: 0.71rem;">SF ID: ${escapeHtml(r.id)}</div>
                     </div>
                 </li>
             `;

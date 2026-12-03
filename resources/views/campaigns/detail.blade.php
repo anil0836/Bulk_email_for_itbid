@@ -464,7 +464,6 @@
                             <thead>
                                 <tr>
                                     <th class="ps-3">Recipient Email</th>
-                                    <th>CRM ID</th>
                                     <th>Owner ID</th>
                                     <th>Decision & Status</th>
                                 </tr>
@@ -1282,7 +1281,6 @@
                     <td class="ps-3">
                         <div class="fw-semibold text-zinc-900">${escapeHtml(l.email)}</div>
                     </td>
-                    <td><code class="text-zinc-600">${escapeHtml(l.salesforce_record_id || 'N/A')}</code></td>
                     <td><span class="text-zinc-700" style="font-size: 0.78rem;">${escapeHtml(l.record_owner_id || 'N/A')}</span></td>
                     <td>
                         <div class="d-flex align-items-center gap-1.5 flex-wrap">
@@ -1356,7 +1354,6 @@
                             <span>${escapeHtml(l.email)}</span>
                             <span class="text-primary opacity-75" title="Preview recipient email" style="font-size: 0.75rem;"><i class="bi bi-eye"></i></span>
                         </div>
-                        <div class="text-zinc-400 font-monospace" style="font-size: 0.72rem;">ID: ${l.salesforce_record_id}</div>
                     </td>
                     <td>${decBadge}</td>
                     <td>${statusHtml}</td>

@@ -150,14 +150,39 @@ class LeadContactUploadController extends Controller
     {
         $rows = [];
         if (($handle = fopen($path, 'r')) !== false) {
+            $isFirstRow = true;
             while (($data = fgetcsv($handle)) !== false) {
-                if (count(array_filter($data, fn ($v) => trim((string) $v) !== '')) > 0) {
-                    $rows[] = $data;
+                $cleaned = array_map(fn ($v) => $this->normalizeUtf8((string) $v), $data);
+                if ($isFirstRow && isset($cleaned[0])) {
+                    $cleaned[0] = preg_replace('/^\xEF\xBB\xBF/', '', $cleaned[0]) ?? $cleaned[0];
+                    $isFirstRow = false;
+                }
+                if (count(array_filter($cleaned, fn ($v) => trim($v) !== '')) > 0) {
+                    $rows[] = $cleaned;
                 }
             }
             fclose($handle);
         }
         return $rows;
+    }
+
+    /**
+     * Ensure imported cell text is valid UTF-8 so JSON serialization never fails.
+     */
+    private function normalizeUtf8(string $value): string
+    {
+        if ($value === '' || mb_check_encoding($value, 'UTF-8')) {
+            return $value;
+        }
+
+        $converted = @mb_convert_encoding($value, 'UTF-8', 'Windows-1252, ISO-8859-1, UTF-8');
+        if (is_string($converted) && mb_check_encoding($converted, 'UTF-8')) {
+            return $converted;
+        }
+
+        $stripped = @iconv('UTF-8', 'UTF-8//IGNORE', $value);
+
+        return is_string($stripped) ? $stripped : '';
     }
 
     private function parseXlsx(string $path): array

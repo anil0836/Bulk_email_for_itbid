@@ -23,6 +23,13 @@ use Illuminate\Support\Str;
 
 class CampaignController extends Controller
 {
+    /**
+     * Per-instance schema column cache for recipient queries.
+     *
+     * @var array<string, array<string, int>>
+     */
+    protected array $tableColumnsCache = [];
+
     public function __construct(
         protected SalesforceService $sfService,
         protected AuditService $auditService,
@@ -948,6 +955,9 @@ class CampaignController extends Controller
 
     /**
      * Fetch CRM recipients for Campaign Compose list from real tables (Leads, Contacts, Accounts).
+     *
+     * Supports both legacy full-array output and scalable server-side pagination/filtering
+     * (when `paginated=1` or `page` is supplied).
      */
     public function apiRecipients(Request $request)
     {
@@ -964,182 +974,763 @@ class CampaignController extends Controller
         $username = $user->username;
 
         $type = $request->input('type', 'all');
-        $search = $request->input('search');
+        $search = trim((string) $request->input('search', ''));
+        $leadTypes = $this->parseFilterList($request->input('lead_types'));
+        $countries = $this->parseFilterList($request->input('countries'));
+        $idsFilter = $this->parseFilterList($request->input('ids'), false);
+
+        $isPaginated = $request->boolean('paginated') || $request->has('page');
+        $idsOnly = $isPaginated && $request->boolean('ids_only');
+
         $requestedLimit = $request->input('limit');
         $limit = ($requestedLimit !== null && $requestedLimit !== '' && (int) $requestedLimit > 0)
             ? (int) $requestedLimit
             : null;
         $accountLimit = $limit ?? 1000;
 
-        $results = [];
+        $includeLeads = in_array($type, ['all', 'Lead', 'lead', 'leads'], true) && Schema::hasTable('salesforce_leads');
+        $includeContacts = in_array($type, ['all', 'Contact', 'contact', 'contacts'], true) && Schema::hasTable('salesforce_contacts');
+        $includeAccounts = in_array($type, ['all', 'Account', 'account', 'accounts'], true) && Schema::hasTable('salesforce_accounts');
 
-        // 1. Leads (Show all leads from database across every user without 1,000-record cap)
-        if (in_array($type, ['all', 'Lead', 'lead', 'leads']) && Schema::hasTable('salesforce_leads')) {
-            $leadsQuery = SalesforceLead::query()
-                ->with(['owner', 'primeOwner', 'salesforceOwner']);
-            if ($search) {
-                $leadsQuery->search($search);
+        $filters = [
+            'search' => $search,
+            'lead_types' => $leadTypes,
+            'countries' => $countries,
+            'ids' => $idsFilter,
+        ];
+
+        $hasUsersTable = Schema::hasTable('salesforce_users');
+        $hasSfUsersTable = Schema::hasTable('salesforce_sf_users');
+        $hasAccountsTable = Schema::hasTable('salesforce_accounts');
+
+        if ($isPaginated) {
+            $page = max(1, (int) $request->input('page', 1));
+            $perPage = max(1, min(500, (int) $request->input('per_page', 200)));
+
+            $leadsQuery = $includeLeads ? $this->buildLeadsRecipientQuery($filters, $hasUsersTable, $hasSfUsersTable) : null;
+            $contactsQuery = $includeContacts ? $this->buildContactsRecipientQuery($filters, $hasUsersTable, $hasSfUsersTable, $hasAccountsTable) : null;
+            // Accounts have no lead_type field; skip them when filtering by Lead Type
+            $accountsQuery = ($includeAccounts && empty($leadTypes))
+                ? $this->buildAccountsRecipientQuery($filters, $hasUsersTable, $hasSfUsersTable, $role, $username, $user)
+                : null;
+
+            if ($idsOnly) {
+                $ids = [];
+                if ($leadsQuery) {
+                    $lCols = $this->tableColumnsMap('salesforce_leads');
+                    $lIdSel = isset($lCols['salesforce_id']) ? ['l.id', 'l.salesforce_id'] : ['l.id'];
+                    foreach ((clone $leadsQuery)->select($lIdSel)->cursor() as $row) {
+                        $ids[] = !empty($row->salesforce_id) ? $row->salesforce_id : (string) $row->id;
+                    }
+                }
+                if ($contactsQuery) {
+                    $cCols = $this->tableColumnsMap('salesforce_contacts');
+                    $cIdSel = isset($cCols['salesforce_id']) ? ['c.id', 'c.salesforce_id'] : ['c.id'];
+                    foreach ((clone $contactsQuery)->select($cIdSel)->cursor() as $row) {
+                        $ids[] = !empty($row->salesforce_id) ? $row->salesforce_id : (string) $row->id;
+                    }
+                }
+                if ($accountsQuery) {
+                    $aCols = $this->tableColumnsMap('salesforce_accounts');
+                    $aIdSel = isset($aCols['salesforce_id']) ? ['a.id', 'a.salesforce_id'] : ['a.id'];
+                    $accRows = (clone $accountsQuery)->select($aIdSel)->limit($accountLimit)->get();
+                    foreach ($accRows as $row) {
+                        $ids[] = !empty($row->salesforce_id) ? $row->salesforce_id : (string) $row->id;
+                    }
+                }
+
+                return response()->json([
+                    'ids' => $ids,
+                    'total' => count($ids),
+                ], 200, [], JSON_INVALID_UTF8_SUBSTITUTE);
             }
 
-            $leadsQuery->orderBy('salesforce_updated_at', 'desc')
-                ->orderBy('id', 'desc');
+            $leadsTotal = $leadsQuery ? (clone $leadsQuery)->count() : 0;
+            $contactsTotal = $contactsQuery ? (clone $contactsQuery)->count() : 0;
+            $accountsTotal = $accountsQuery ? min($accountLimit, (clone $accountsQuery)->count()) : 0;
+            $total = $leadsTotal + $contactsTotal + $accountsTotal;
+
+            $offset = ($page - 1) * $perPage;
+            $remaining = $perPage;
+            $results = [];
+
+            if ($leadsQuery && $remaining > 0 && $offset < $leadsTotal) {
+                $take = min($remaining, $leadsTotal - $offset);
+                $rows = $leadsQuery->offset($offset)->limit($take)->get();
+                foreach ($rows as $row) {
+                    $results[] = $this->formatLeadRecipientRow($row);
+                }
+                $remaining -= $rows->count();
+                $offset = 0;
+            } else {
+                $offset = max(0, $offset - $leadsTotal);
+            }
+
+            if ($contactsQuery && $remaining > 0 && $offset < $contactsTotal) {
+                $take = min($remaining, $contactsTotal - $offset);
+                $rows = $contactsQuery->offset($offset)->limit($take)->get();
+                foreach ($rows as $row) {
+                    $results[] = $this->formatContactRecipientRow($row);
+                }
+                $remaining -= $rows->count();
+                $offset = 0;
+            } else {
+                $offset = max(0, $offset - $contactsTotal);
+            }
+
+            if ($accountsQuery && $remaining > 0 && $offset < $accountsTotal) {
+                $take = min($remaining, $accountsTotal - $offset);
+                $rows = $accountsQuery->offset($offset)->limit($take)->get();
+                foreach ($rows as $row) {
+                    $results[] = $this->formatAccountRecipientRow($row);
+                }
+            }
+
+            return response()->json([
+                'data' => $results,
+                'meta' => [
+                    'page' => $page,
+                    'per_page' => $perPage,
+                    'total' => $total,
+                    'has_more' => (($page - 1) * $perPage + count($results)) < $total,
+                    'leads_total' => $leadsTotal,
+                    'contacts_total' => $contactsTotal,
+                    'accounts_total' => $accountsTotal,
+                ],
+            ], 200, [], JSON_INVALID_UTF8_SUBSTITUTE);
+        }
+
+        // Legacy unpaginated array mode (streams rows with cursor to minimize memory footprint)
+        $results = [];
+
+        if ($includeLeads) {
+            $leadsQuery = $this->buildLeadsRecipientQuery($filters, $hasUsersTable, $hasSfUsersTable);
             if ($limit !== null) {
                 $leadsQuery->limit($limit);
             }
-
-            $leads = $leadsQuery->get();
-            foreach ($leads as $l) {
-                $ownerName = $l->owner_name ?: ($l->salesforceOwner ? $l->salesforceOwner->name : ($l->owner ? $l->owner->name : ($l->primeOwner ? $l->primeOwner->name : '')));
-                $ownerEmail = $l->owner_email ?: ($l->salesforceOwner ? $l->salesforceOwner->emp_email : ($l->owner ? $l->owner->email : ($l->primeOwner ? $l->primeOwner->emp_email : '')));
-                    $raw = is_array($l->raw_data) ? $l->raw_data : [];
-                    $reg = $raw['Region__c'] ?? ($l->Region__c ?? ($l->state ?: 'Global'));
-                    $cty = $raw['Country_Custom__c'] ?? ($l->Country_Custom__c ?? ($l->country ?: ''));
-                    $cat = $l->Deal_Category__c ?: ($raw['Deal_Category__c'] ?? ($l->industry ?: 'General'));
-                    $leadType = $this->sfService->resolveLeadType($l);
-                    $results[] = [
-                        'id' => $l->salesforce_id ?: (string) $l->id,
-                        'local_id' => $l->id,
-                        'object_type' => 'Lead',
-                        'first_name' => $l->first_name ?: '',
-                        'last_name' => $l->last_name ?: '',
-                        'name' => $l->name ?: trim($l->first_name . ' ' . $l->last_name) ?: 'Unnamed Lead',
-                        'email' => $l->email ?: '',
-                        'company' => $l->company ?: '',
-                        'phone' => $l->phone ?: $l->mobile_phone,
-                        'owner_id' => $l->owner_id ?: ($l->prime_owner_id ?: ''),
-                        'salesforce_owner_id' => $l->owner_id,
-                        'prime_owner_id' => $l->prime_owner_id,
-                        'owner_name' => $ownerName,
-                        'owner_email' => $ownerEmail,
-                        'owner_verification_status' => $l->owner_verification_status ?: 'verified',
-                        'last_owner_verified_at' => $l->last_owner_verified_at ? $l->last_owner_verified_at->toIso8601String() : null,
-                        'status' => $l->status ?: 'New',
-                        'opted_out' => 0,
-                        'consent_status' => 'valid',
-                        'deal_category' => $cat,
-                        'Deal_Category__c' => $cat,
-                        'lead_type' => $leadType,
-                        'Lead_Type__c' => $leadType,
-                        'region' => $reg,
-                        'Region__c' => $reg,
-                        'country' => $cty,
-                        'Country_Custom__c' => $cty,
-                        'custom_owner' => $l->custom_owner ?: ($l->Custom_Owner__c ?: ''),
-                        'Custom_Owner__c' => $l->Custom_Owner__c ?: ($l->custom_owner ?: ''),
-                    ];
+            foreach ($leadsQuery->cursor() as $row) {
+                $results[] = $this->formatLeadRecipientRow($row);
             }
         }
 
-        // 2. Contacts (Show all contacts from database across every user without 1,000-record cap)
-        if (in_array($type, ['all', 'Contact', 'contact', 'contacts']) && Schema::hasTable('salesforce_contacts')) {
-            $hasAccountsTable = Schema::hasTable('salesforce_accounts');
-            $contactsQuery = SalesforceContact::query()
-                ->with(SalesforceContact::safeRelations($hasAccountsTable));
-            if ($search) {
-                $contactsQuery->search($search);
-            }
-
-            $contactsQuery->orderBy('salesforce_updated_at', 'desc')
-                ->orderBy('id', 'desc');
+        if ($includeContacts) {
+            $contactsQuery = $this->buildContactsRecipientQuery($filters, $hasUsersTable, $hasSfUsersTable, $hasAccountsTable);
             if ($limit !== null) {
                 $contactsQuery->limit($limit);
             }
-
-            $contacts = $contactsQuery->get();
-            foreach ($contacts as $c) {
-                $ownerName = $c->owner_name ?: ($c->salesforceOwner ? $c->salesforceOwner->name : ($c->owner ? $c->owner->name : ($c->primeOwner ? $c->primeOwner->name : '')));
-                $ownerEmail = $c->owner_email ?: ($c->salesforceOwner ? $c->salesforceOwner->emp_email : ($c->owner ? $c->owner->email : ($c->primeOwner ? $c->primeOwner->emp_email : '')));
-                $company = ($hasAccountsTable && $c->account) ? $c->account->name : '';
-                $raw = is_array($c->raw_data) ? $c->raw_data : [];
-                $cat = $c->Deal_Category__c ?: ($raw['Deal_Category__c'] ?? ($c->department ?: ''));
-                $reg = $c->Region_Acc__c ?: ($raw['Region_Acc__c'] ?? ($c->mailing_state ?: ''));
-                $cty = $c->mailing_country ?: ($raw['MailingCountry'] ?? '');
-                $leadType = $this->sfService->resolveLeadType($c);
-
-                $results[] = [
-                    'id' => $c->salesforce_id ?: (string) $c->id,
-                    'local_id' => $c->id,
-                    'object_type' => 'Contact',
-                    'first_name' => $c->first_name ?: '',
-                    'last_name' => $c->last_name ?: '',
-                    'name' => $c->name ?: trim($c->first_name . ' ' . $c->last_name) ?: 'Unnamed Contact',
-                    'email' => $c->email ?: '',
-                    'company' => $company,
-                    'phone' => $c->phone ?: $c->mobile_phone,
-                    'owner_id' => $c->owner_id ?: ($c->prime_owner_id ?: ''),
-                    'salesforce_owner_id' => $c->owner_id,
-                    'prime_owner_id' => $c->prime_owner_id,
-                    'owner_name' => $ownerName,
-                    'owner_email' => $ownerEmail,
-                    'owner_verification_status' => $c->owner_verification_status ?: 'verified',
-                    'last_owner_verified_at' => $c->last_owner_verified_at ? $c->last_owner_verified_at->toIso8601String() : null,
-                    'status' => 'Active',
-                    'opted_out' => 0,
-                    'consent_status' => 'valid',
-                    'deal_category' => $cat,
-                    'Deal_Category__c' => $cat,
-                    'lead_type' => $leadType,
-                    'Lead_Type__c' => $leadType,
-                    'region' => $reg,
-                    'Region_Acc__c' => $reg,
-                    'Region__c' => $reg,
-                    'country' => $cty,
-                    'MailingCountry' => $cty,
-                    'Country_Custom__c' => $cty,
-                    'mailing_country_code' => $raw['MailingCountryCode'] ?? '',
-                    'custom_owner' => $c->Custom_Owner__c ?: '',
-                    'Custom_Owner__c' => $c->Custom_Owner__c ?: '',
-                ];
+            foreach ($contactsQuery->cursor() as $row) {
+                $results[] = $this->formatContactRecipientRow($row);
             }
         }
 
-        // 3. Accounts
-        if (in_array($type, ['all', 'Account', 'account', 'accounts']) && Schema::hasTable('salesforce_accounts')) {
-            $accountsQuery = SalesforceAccount::query()->with(['owner', 'primeOwner']);
-            if ($search) {
-                $accountsQuery->search($search);
-            }
-            if ($role !== 'admin') {
-                $accountsQuery->where(function ($q) use ($username, $user) {
-                    $q->where('owner_id', $username)
-                      ->orWhere('owner_email', $user->email ?? $username)
-                      ->orWhereHas('owner', function ($oq) use ($username, $user) {
-                          $oq->where('username', $username)->orWhere('email', $user->email ?? $username);
-                      });
-                });
-            }
-
-            $accounts = $accountsQuery->orderBy('salesforce_updated_at', 'desc')->limit($accountLimit)->get();
-            foreach ($accounts as $a) {
-                $ownerName = $a->owner_name ?: ($a->owner ? $a->owner->name : ($a->primeOwner ? $a->primeOwner->name : ''));
-                $results[] = [
-                    'id' => $a->salesforce_id,
-                    'local_id' => $a->id,
-                    'object_type' => 'Account',
-                    'first_name' => '',
-                    'last_name' => '',
-                    'name' => $a->name ?: 'Unnamed Account',
-                    'email' => '',
-                    'company' => $a->name ?: '',
-                    'phone' => $a->phone ?: '',
-                    'owner_id' => $a->owner_id ?: ($a->prime_owner_id ?: ''),
-                    'salesforce_owner_id' => $a->owner_id,
-                    'prime_owner_id' => $a->prime_owner_id,
-                    'owner_name' => $ownerName,
-                    'owner_email' => $a->owner_email ?: ($a->owner ? $a->owner->email : ''),
-                    'owner_verification_status' => $a->owner_verification_status ?: 'verified',
-                    'last_owner_verified_at' => $a->last_owner_verified_at ? $a->last_owner_verified_at->toIso8601String() : null,
-                    'status' => $a->type ?: 'Active',
-                    'opted_out' => 0,
-                    'consent_status' => 'valid',
-                    'deal_category' => $a->industry ?: 'General',
-                    'region' => $a->billing_state ?: 'Global',
-                    'country' => $a->billing_country ?: '',
-                ];
+        if ($includeAccounts && empty($leadTypes)) {
+            $accountsQuery = $this->buildAccountsRecipientQuery($filters, $hasUsersTable, $hasSfUsersTable, $role, $username, $user)
+                ->limit($accountLimit);
+            foreach ($accountsQuery->cursor() as $row) {
+                $results[] = $this->formatAccountRecipientRow($row);
             }
         }
 
-        return response()->json($results);
+        return response()->json($results, 200, [], JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    /**
+     * Parse array or comma-separated filter query parameters safely.
+     *
+     * @return string[]
+     */
+    protected function parseFilterList(mixed $value, bool $lowercase = true): array
+    {
+        if ($value === null || $value === '') {
+            return [];
+        }
+
+        $items = is_array($value) ? $value : explode(',', (string) $value);
+        $cleaned = [];
+        foreach ($items as $item) {
+            $trimmed = trim((string) $item);
+            if ($trimmed === '') {
+                continue;
+            }
+            $cleaned[] = $lowercase ? strtolower($trimmed) : $trimmed;
+        }
+
+        return array_values(array_unique($cleaned));
+    }
+
+    /**
+     * Cache per-request column listings for CRM tables so missing columns never cause SQL 42S22.
+     *
+     * @return array<string, int>
+     */
+    protected function tableColumnsMap(string $table): array
+    {
+        if (!isset($this->tableColumnsCache[$table])) {
+            $this->tableColumnsCache[$table] = Schema::hasTable($table)
+                ? array_flip(Schema::getColumnListing($table))
+                : [];
+        }
+
+        return $this->tableColumnsCache[$table];
+    }
+
+    /**
+     * Select a column if it exists on the table, or fall back to NULL alias.
+     */
+    protected function selectColOrNull(string $alias, array $cols, string $column): mixed
+    {
+        if (isset($cols[$column])) {
+            return "{$alias}.{$column}";
+        }
+
+        return DB::raw("NULL as {$column}");
+    }
+
+    /**
+     * Build schema-safe query builder for Salesforce Leads recipients.
+     */
+    protected function buildLeadsRecipientQuery(array $filters, bool $hasUsersTable, bool $hasSfUsersTable)
+    {
+        $cols = $this->tableColumnsMap('salesforce_leads');
+        $query = DB::table('salesforce_leads as l');
+
+        $selects = [
+            $this->selectColOrNull('l', $cols, 'id'),
+            $this->selectColOrNull('l', $cols, 'salesforce_id'),
+            $this->selectColOrNull('l', $cols, 'first_name'),
+            $this->selectColOrNull('l', $cols, 'last_name'),
+            $this->selectColOrNull('l', $cols, 'name'),
+            $this->selectColOrNull('l', $cols, 'email'),
+            $this->selectColOrNull('l', $cols, 'company'),
+            $this->selectColOrNull('l', $cols, 'phone'),
+            $this->selectColOrNull('l', $cols, 'mobile_phone'),
+            $this->selectColOrNull('l', $cols, 'owner_id'),
+            $this->selectColOrNull('l', $cols, 'prime_owner_id'),
+            $this->selectColOrNull('l', $cols, 'owner_name'),
+            $this->selectColOrNull('l', $cols, 'owner_email'),
+            $this->selectColOrNull('l', $cols, 'owner_verification_status'),
+            $this->selectColOrNull('l', $cols, 'last_owner_verified_at'),
+            $this->selectColOrNull('l', $cols, 'status'),
+            $this->selectColOrNull('l', $cols, 'Deal_Category__c'),
+            $this->selectColOrNull('l', $cols, 'lead_type'),
+            $this->selectColOrNull('l', $cols, 'industry'),
+            $this->selectColOrNull('l', $cols, 'state'),
+            $this->selectColOrNull('l', $cols, 'country'),
+            $this->selectColOrNull('l', $cols, 'custom_owner'),
+            $this->selectColOrNull('l', $cols, 'Custom_Owner__c'),
+            $this->selectColOrNull('l', $cols, 'raw_data'),
+        ];
+
+        $this->attachOwnerJoins($query, 'l', $cols, $hasUsersTable, $hasSfUsersTable, $selects);
+        $query->select($selects);
+
+        $this->applyRecipientFilters($query, 'l', $cols, $filters, 'Lead');
+
+        if (isset($cols['salesforce_updated_at'])) {
+            $query->orderBy('l.salesforce_updated_at', 'desc');
+        }
+        $query->orderBy('l.id', 'desc');
+
+        return $query;
+    }
+
+    /**
+     * Build schema-safe query builder for Salesforce Contacts recipients.
+     */
+    protected function buildContactsRecipientQuery(array $filters, bool $hasUsersTable, bool $hasSfUsersTable, bool $hasAccountsTable)
+    {
+        $cols = $this->tableColumnsMap('salesforce_contacts');
+        $query = DB::table('salesforce_contacts as c');
+
+        $selects = [
+            $this->selectColOrNull('c', $cols, 'id'),
+            $this->selectColOrNull('c', $cols, 'salesforce_id'),
+            $this->selectColOrNull('c', $cols, 'first_name'),
+            $this->selectColOrNull('c', $cols, 'last_name'),
+            $this->selectColOrNull('c', $cols, 'name'),
+            $this->selectColOrNull('c', $cols, 'email'),
+            $this->selectColOrNull('c', $cols, 'phone'),
+            $this->selectColOrNull('c', $cols, 'mobile_phone'),
+            $this->selectColOrNull('c', $cols, 'department'),
+            $this->selectColOrNull('c', $cols, 'Deal_Category__c'),
+            $this->selectColOrNull('c', $cols, 'lead_type'),
+            $this->selectColOrNull('c', $cols, 'Region_Acc__c'),
+            $this->selectColOrNull('c', $cols, 'mailing_state'),
+            $this->selectColOrNull('c', $cols, 'mailing_country'),
+            $this->selectColOrNull('c', $cols, 'owner_id'),
+            $this->selectColOrNull('c', $cols, 'prime_owner_id'),
+            $this->selectColOrNull('c', $cols, 'owner_name'),
+            $this->selectColOrNull('c', $cols, 'owner_email'),
+            $this->selectColOrNull('c', $cols, 'owner_verification_status'),
+            $this->selectColOrNull('c', $cols, 'last_owner_verified_at'),
+            $this->selectColOrNull('c', $cols, 'Custom_Owner__c'),
+            $this->selectColOrNull('c', $cols, 'raw_data'),
+        ];
+
+        $hasAccountJoin = false;
+        if ($hasAccountsTable && isset($cols['account_id'])) {
+            $accCols = $this->tableColumnsMap('salesforce_accounts');
+            if (isset($accCols['salesforce_id'], $accCols['name'])) {
+                $query->leftJoin('salesforce_accounts as acc', 'c.account_id', '=', 'acc.salesforce_id');
+                $selects[] = 'acc.name as rel_account_name';
+                $hasAccountJoin = true;
+            }
+        }
+        if (!$hasAccountJoin) {
+            $selects[] = DB::raw('NULL as rel_account_name');
+        }
+
+        $this->attachOwnerJoins($query, 'c', $cols, $hasUsersTable, $hasSfUsersTable, $selects);
+        $query->select($selects);
+
+        $this->applyRecipientFilters($query, 'c', $cols, $filters, 'Contact', $hasAccountJoin);
+
+        if (isset($cols['salesforce_updated_at'])) {
+            $query->orderBy('c.salesforce_updated_at', 'desc');
+        }
+        $query->orderBy('c.id', 'desc');
+
+        return $query;
+    }
+
+    /**
+     * Build schema-safe query builder for Salesforce Accounts recipients.
+     */
+    protected function buildAccountsRecipientQuery(
+        array $filters,
+        bool $hasUsersTable,
+        bool $hasSfUsersTable,
+        string $role,
+        string $username,
+        User $user
+    ) {
+        $cols = $this->tableColumnsMap('salesforce_accounts');
+        $query = DB::table('salesforce_accounts as a');
+
+        $selects = [
+            $this->selectColOrNull('a', $cols, 'id'),
+            $this->selectColOrNull('a', $cols, 'salesforce_id'),
+            $this->selectColOrNull('a', $cols, 'name'),
+            $this->selectColOrNull('a', $cols, 'phone'),
+            $this->selectColOrNull('a', $cols, 'type'),
+            $this->selectColOrNull('a', $cols, 'industry'),
+            $this->selectColOrNull('a', $cols, 'billing_state'),
+            $this->selectColOrNull('a', $cols, 'billing_country'),
+            $this->selectColOrNull('a', $cols, 'owner_id'),
+            $this->selectColOrNull('a', $cols, 'prime_owner_id'),
+            $this->selectColOrNull('a', $cols, 'owner_name'),
+            $this->selectColOrNull('a', $cols, 'owner_email'),
+            $this->selectColOrNull('a', $cols, 'owner_verification_status'),
+            $this->selectColOrNull('a', $cols, 'last_owner_verified_at'),
+        ];
+
+        $this->attachOwnerJoins($query, 'a', $cols, $hasUsersTable, $hasSfUsersTable, $selects, false);
+        $query->select($selects);
+
+        if ($role !== 'admin') {
+            $userEmail = $user->email ?? $username;
+            $query->where(function ($q) use ($cols, $hasUsersTable, $username, $userEmail) {
+                $applied = false;
+                if (isset($cols['owner_id'])) {
+                    $q->where('a.owner_id', $username);
+                    $applied = true;
+                }
+                if (isset($cols['owner_email'])) {
+                    $applied ? $q->orWhere('a.owner_email', $userEmail) : $q->where('a.owner_email', $userEmail);
+                    $applied = true;
+                }
+                if ($hasUsersTable) {
+                    $userCols = $this->tableColumnsMap('salesforce_users');
+                    if (isset($userCols['username'])) {
+                        $applied ? $q->orWhere('u.username', $username) : $q->where('u.username', $username);
+                        $applied = true;
+                    }
+                    if (isset($userCols['email'])) {
+                        $applied ? $q->orWhere('u.email', $userEmail) : $q->where('u.email', $userEmail);
+                        $applied = true;
+                    }
+                }
+                if (!$applied) {
+                    $q->whereRaw('1 = 0');
+                }
+            });
+        }
+
+        $this->applyRecipientFilters($query, 'a', $cols, $filters, 'Account');
+
+        if (isset($cols['salesforce_updated_at'])) {
+            $query->orderBy('a.salesforce_updated_at', 'desc');
+        }
+        $query->orderBy('a.id', 'desc');
+
+        return $query;
+    }
+
+    /**
+     * Attach optional owner/primeOwner/salesforceOwner joins when backing tables and FK columns exist.
+     */
+    protected function attachOwnerJoins(
+        $query,
+        string $alias,
+        array $cols,
+        bool $hasUsersTable,
+        bool $hasSfUsersTable,
+        array &$selects,
+        bool $includeSalesforceOwner = true
+    ): void {
+        if ($hasUsersTable && isset($cols['owner_id'])) {
+            $uCols = $this->tableColumnsMap('salesforce_users');
+            if (isset($uCols['salesforce_id'])) {
+                $query->leftJoin('salesforce_users as u', "{$alias}.owner_id", '=', 'u.salesforce_id');
+                $selects[] = isset($uCols['name']) ? 'u.name as rel_owner_name' : DB::raw('NULL as rel_owner_name');
+                $selects[] = isset($uCols['email']) ? 'u.email as rel_owner_email' : DB::raw('NULL as rel_owner_email');
+            } else {
+                $selects[] = DB::raw('NULL as rel_owner_name');
+                $selects[] = DB::raw('NULL as rel_owner_email');
+            }
+        } else {
+            $selects[] = DB::raw('NULL as rel_owner_name');
+            $selects[] = DB::raw('NULL as rel_owner_email');
+        }
+
+        if ($hasSfUsersTable && isset($cols['prime_owner_id'])) {
+            $sfCols = $this->tableColumnsMap('salesforce_sf_users');
+            if (isset($sfCols['salesforce_id'])) {
+                $query->leftJoin('salesforce_sf_users as po', "{$alias}.prime_owner_id", '=', 'po.salesforce_id');
+                $selects[] = isset($sfCols['name']) ? 'po.name as rel_prime_name' : DB::raw('NULL as rel_prime_name');
+                $selects[] = isset($sfCols['emp_email']) ? 'po.emp_email as rel_prime_email' : DB::raw('NULL as rel_prime_email');
+            } else {
+                $selects[] = DB::raw('NULL as rel_prime_name');
+                $selects[] = DB::raw('NULL as rel_prime_email');
+            }
+        } else {
+            $selects[] = DB::raw('NULL as rel_prime_name');
+            $selects[] = DB::raw('NULL as rel_prime_email');
+        }
+
+        if ($includeSalesforceOwner && $hasSfUsersTable && isset($cols['salesforce_sf_user_id'])) {
+            $sfCols = $this->tableColumnsMap('salesforce_sf_users');
+            if (isset($sfCols['id'])) {
+                $query->leftJoin('salesforce_sf_users as so', "{$alias}.salesforce_sf_user_id", '=', 'so.id');
+                $selects[] = isset($sfCols['name']) ? 'so.name as rel_sf_name' : DB::raw('NULL as rel_sf_name');
+                $selects[] = isset($sfCols['emp_email']) ? 'so.emp_email as rel_sf_email' : DB::raw('NULL as rel_sf_email');
+            } else {
+                $selects[] = DB::raw('NULL as rel_sf_name');
+                $selects[] = DB::raw('NULL as rel_sf_email');
+            }
+        } elseif ($includeSalesforceOwner) {
+            $selects[] = DB::raw('NULL as rel_sf_name');
+            $selects[] = DB::raw('NULL as rel_sf_email');
+        }
+    }
+
+    /**
+     * Apply search, lead_type, country, and ID filters uniformly in SQL.
+     */
+    protected function applyRecipientFilters(
+        $query,
+        string $alias,
+        array $cols,
+        array $filters,
+        string $objectType,
+        bool $hasAccountJoin = false
+    ): void {
+        if (!empty($filters['ids'])) {
+            $ids = $filters['ids'];
+            $numericIds = array_values(array_map('intval', array_filter($ids, 'is_numeric')));
+            $query->where(function ($q) use ($alias, $cols, $ids, $numericIds) {
+                $applied = false;
+                if (isset($cols['salesforce_id'])) {
+                    $q->whereIn("{$alias}.salesforce_id", $ids);
+                    $applied = true;
+                }
+                if (!empty($numericIds)) {
+                    $applied ? $q->orWhereIn("{$alias}.id", $numericIds) : $q->whereIn("{$alias}.id", $numericIds);
+                    $applied = true;
+                }
+                if (!$applied) {
+                    $q->whereRaw('1 = 0');
+                }
+            });
+        }
+
+        if ($filters['search'] !== '') {
+            $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $filters['search']);
+            $term = '%' . $escaped . '%';
+            $searchableCols = match ($objectType) {
+                'Lead' => [
+                    'name', 'first_name', 'last_name', 'company', 'email', 'phone', 'mobile_phone',
+                    'owner_name', 'owner_email', 'secondary_owner', 'custom_owner', 'Custom_Owner__c',
+                    'Deal_Category__c', 'lead_type', 'country', 'salesforce_id',
+                ],
+                'Contact' => [
+                    'name', 'first_name', 'last_name', 'email', 'phone', 'mobile_phone', 'title',
+                    'department', 'Deal_Category__c', 'lead_type', 'mailing_city', 'mailing_country',
+                    'secondary_owner', 'Custom_Owner__c', 'owner_name', 'salesforce_id',
+                ],
+                default => [
+                    'name', 'type', 'industry', 'phone', 'website', 'billing_city', 'billing_country',
+                    'secondary_owner', 'custom_owner', 'salesforce_id',
+                ],
+            };
+
+            $query->where(function ($q) use ($alias, $cols, $searchableCols, $term, $hasAccountJoin) {
+                $first = true;
+                foreach ($searchableCols as $col) {
+                    if (!isset($cols[$col])) {
+                        continue;
+                    }
+                    $first ? $q->where("{$alias}.{$col}", 'like', $term) : $q->orWhere("{$alias}.{$col}", 'like', $term);
+                    $first = false;
+                }
+                if ($hasAccountJoin) {
+                    $first ? $q->where('acc.name', 'like', $term) : $q->orWhere('acc.name', 'like', $term);
+                }
+            });
+        }
+
+        if (!empty($filters['lead_types']) && in_array($objectType, ['Lead', 'Contact'], true)) {
+            $hasLeadTypeCol = isset($cols['lead_type']);
+            $hasRawDataCol = isset($cols['raw_data']);
+
+            $query->where(function ($q) use ($alias, $filters, $hasLeadTypeCol, $hasRawDataCol) {
+                foreach ($filters['lead_types'] as $lt) {
+                    $escapedLt = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $lt);
+                    if ($hasLeadTypeCol) {
+                        $q->orWhereRaw("LOWER(TRIM({$alias}.lead_type)) = ?", [$lt])
+                          ->orWhereRaw("LOWER({$alias}.lead_type) LIKE ?", ['%;' . $escapedLt . '%'])
+                          ->orWhereRaw("LOWER({$alias}.lead_type) LIKE ?", [$escapedLt . ';%'])
+                          ->orWhereRaw("LOWER({$alias}.lead_type) LIKE ?", ['%,' . $escapedLt . '%'])
+                          ->orWhereRaw("LOWER({$alias}.lead_type) LIKE ?", [$escapedLt . ',%']);
+                    }
+
+                    if ($hasRawDataCol) {
+                        $q->orWhere(function ($rq) use ($alias, $escapedLt, $hasLeadTypeCol) {
+                            if ($hasLeadTypeCol) {
+                                $rq->where(function ($emptyCol) use ($alias) {
+                                    $emptyCol->whereNull("{$alias}.lead_type")
+                                             ->orWhere("{$alias}.lead_type", '');
+                                });
+                            }
+                            $rq->where(function ($jsonMatch) use ($alias, $escapedLt) {
+                                $jsonMatch->whereRaw("LOWER({$alias}.raw_data) LIKE ?", ['%"lead_type__c":"' . $escapedLt . '"%'])
+                                          ->orWhereRaw("LOWER({$alias}.raw_data) LIKE ?", ['%"lead_type__c": "' . $escapedLt . '"%'])
+                                          ->orWhereRaw("LOWER({$alias}.raw_data) LIKE ?", ['%"lead_type":"' . $escapedLt . '"%'])
+                                          ->orWhereRaw("LOWER({$alias}.raw_data) LIKE ?", ['%"lead_type": "' . $escapedLt . '"%']);
+                            });
+                        });
+                    }
+                }
+            });
+        }
+
+        if (!empty($filters['countries'])) {
+            $countryCol = match ($objectType) {
+                'Lead' => isset($cols['country']) ? 'country' : null,
+                'Contact' => isset($cols['mailing_country']) ? 'mailing_country' : null,
+                default => isset($cols['billing_country']) ? 'billing_country' : null,
+            };
+            $hasRawDataCol = isset($cols['raw_data']);
+            $countries = $filters['countries'];
+
+            $query->where(function ($q) use ($alias, $countryCol, $hasRawDataCol, $countries, $objectType) {
+                $applied = false;
+                if ($countryCol !== null) {
+                    $placeholders = implode(',', array_fill(0, count($countries), '?'));
+                    $q->whereRaw("LOWER(TRIM({$alias}.{$countryCol})) IN ({$placeholders})", $countries);
+                    $applied = true;
+                }
+
+                if ($hasRawDataCol && in_array($objectType, ['Lead', 'Contact'], true)) {
+                    $rawKeys = $objectType === 'Lead'
+                        ? ['country_custom__c']
+                        : ['mailingcountry', 'mailingcountrycode'];
+
+                    foreach ($countries as $cty) {
+                        $escapedCty = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $cty);
+                        $method = $applied ? 'orWhere' : 'where';
+                        $q->{$method}(function ($rq) use ($alias, $countryCol, $rawKeys, $escapedCty) {
+                            if ($countryCol !== null) {
+                                $rq->where(function ($emptyCol) use ($alias, $countryCol) {
+                                    $emptyCol->whereNull("{$alias}.{$countryCol}")
+                                             ->orWhere("{$alias}.{$countryCol}", '');
+                                });
+                            }
+                            $rq->where(function ($jsonMatch) use ($alias, $rawKeys, $escapedCty) {
+                                foreach ($rawKeys as $idx => $rk) {
+                                    $m1 = $idx === 0 ? 'whereRaw' : 'orWhereRaw';
+                                    $jsonMatch->{$m1}("LOWER({$alias}.raw_data) LIKE ?", ['%"' . $rk . '":"' . $escapedCty . '"%'])
+                                              ->orWhereRaw("LOWER({$alias}.raw_data) LIKE ?", ['%"' . $rk . '": "' . $escapedCty . '"%']);
+                                }
+                            });
+                        });
+                        $applied = true;
+                    }
+                }
+
+                if (!$applied) {
+                    $q->whereRaw('1 = 0');
+                }
+            });
+        }
+    }
+
+    /**
+     * Decode JSON raw_data column safely when present.
+     */
+    protected function decodeRawData(?string $rawData): array
+    {
+        if ($rawData === null || $rawData === '') {
+            return [];
+        }
+        $decoded = json_decode($rawData, true);
+
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * Format a DB datetime string as ISO-8601 safely.
+     */
+    protected function formatIsoTimestamp(?string $timestamp): ?string
+    {
+        if ($timestamp === null || $timestamp === '' || str_starts_with($timestamp, '0000-00-00')) {
+            return null;
+        }
+        try {
+            return Carbon::parse($timestamp)->toIso8601String();
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Format a Lead DB row into the API recipient payload.
+     */
+    protected function formatLeadRecipientRow(object $l): array
+    {
+        $raw = $this->decodeRawData($l->raw_data ?? null);
+        $ownerName = $l->owner_name ?: ($l->rel_sf_name ?: ($l->rel_owner_name ?: ($l->rel_prime_name ?: '')));
+        $ownerEmail = $l->owner_email ?: ($l->rel_sf_email ?: ($l->rel_owner_email ?: ($l->rel_prime_email ?: '')));
+        $reg = $raw['Region__c'] ?? ($l->state ?: 'Global');
+        $cty = $raw['Country_Custom__c'] ?? ($l->country ?: '');
+        $cat = ($l->Deal_Category__c ?? '') ?: ($raw['Deal_Category__c'] ?? ($l->industry ?: 'General'));
+        $leadType = trim((string) (($l->lead_type ?? '') ?: ($raw['Lead_Type__c'] ?? ($raw['lead_type'] ?? ''))));
+
+        return [
+            'id' => !empty($l->salesforce_id) ? $l->salesforce_id : (string) $l->id,
+            'local_id' => $l->id,
+            'object_type' => 'Lead',
+            'first_name' => $l->first_name ?: '',
+            'last_name' => $l->last_name ?: '',
+            'name' => $l->name ?: trim(($l->first_name ?? '') . ' ' . ($l->last_name ?? '')) ?: 'Unnamed Lead',
+            'email' => $l->email ?: '',
+            'company' => $l->company ?: '',
+            'phone' => $l->phone ?: $l->mobile_phone,
+            'owner_id' => $l->owner_id ?: ($l->prime_owner_id ?: ''),
+            'salesforce_owner_id' => $l->owner_id,
+            'prime_owner_id' => $l->prime_owner_id,
+            'owner_name' => $ownerName,
+            'owner_email' => $ownerEmail,
+            'owner_verification_status' => $l->owner_verification_status ?: 'verified',
+            'last_owner_verified_at' => $this->formatIsoTimestamp($l->last_owner_verified_at ?? null),
+            'status' => $l->status ?: 'New',
+            'opted_out' => 0,
+            'consent_status' => 'valid',
+            'deal_category' => $cat,
+            'Deal_Category__c' => $cat,
+            'lead_type' => $leadType,
+            'Lead_Type__c' => $leadType,
+            'region' => $reg,
+            'Region__c' => $reg,
+            'country' => $cty,
+            'Country_Custom__c' => $cty,
+            'custom_owner' => ($l->custom_owner ?? '') ?: (($l->Custom_Owner__c ?? '') ?: ''),
+            'Custom_Owner__c' => ($l->Custom_Owner__c ?? '') ?: (($l->custom_owner ?? '') ?: ''),
+        ];
+    }
+
+    /**
+     * Format a Contact DB row into the API recipient payload.
+     */
+    protected function formatContactRecipientRow(object $c): array
+    {
+        $raw = $this->decodeRawData($c->raw_data ?? null);
+        $ownerName = $c->owner_name ?: ($c->rel_sf_name ?: ($c->rel_owner_name ?: ($c->rel_prime_name ?: '')));
+        $ownerEmail = $c->owner_email ?: ($c->rel_sf_email ?: ($c->rel_owner_email ?: ($c->rel_prime_email ?: '')));
+        $company = $c->rel_account_name ?? '';
+        $cat = ($c->Deal_Category__c ?? '') ?: ($raw['Deal_Category__c'] ?? ($c->department ?: ''));
+        $reg = ($c->Region_Acc__c ?? '') ?: ($raw['Region_Acc__c'] ?? ($c->mailing_state ?: ''));
+        $cty = $c->mailing_country ?: ($raw['MailingCountry'] ?? '');
+        $leadType = trim((string) (($c->lead_type ?? '') ?: ($raw['Lead_Type__c'] ?? ($raw['lead_type'] ?? ''))));
+
+        return [
+            'id' => !empty($c->salesforce_id) ? $c->salesforce_id : (string) $c->id,
+            'local_id' => $c->id,
+            'object_type' => 'Contact',
+            'first_name' => $c->first_name ?: '',
+            'last_name' => $c->last_name ?: '',
+            'name' => $c->name ?: trim(($c->first_name ?? '') . ' ' . ($c->last_name ?? '')) ?: 'Unnamed Contact',
+            'email' => $c->email ?: '',
+            'company' => $company,
+            'phone' => $c->phone ?: $c->mobile_phone,
+            'owner_id' => $c->owner_id ?: ($c->prime_owner_id ?: ''),
+            'salesforce_owner_id' => $c->owner_id,
+            'prime_owner_id' => $c->prime_owner_id,
+            'owner_name' => $ownerName,
+            'owner_email' => $ownerEmail,
+            'owner_verification_status' => $c->owner_verification_status ?: 'verified',
+            'last_owner_verified_at' => $this->formatIsoTimestamp($c->last_owner_verified_at ?? null),
+            'status' => 'Active',
+            'opted_out' => 0,
+            'consent_status' => 'valid',
+            'deal_category' => $cat,
+            'Deal_Category__c' => $cat,
+            'lead_type' => $leadType,
+            'Lead_Type__c' => $leadType,
+            'region' => $reg,
+            'Region_Acc__c' => $reg,
+            'Region__c' => $reg,
+            'country' => $cty,
+            'MailingCountry' => $cty,
+            'Country_Custom__c' => $cty,
+            'mailing_country_code' => $raw['MailingCountryCode'] ?? '',
+            'custom_owner' => ($c->Custom_Owner__c ?? '') ?: '',
+            'Custom_Owner__c' => ($c->Custom_Owner__c ?? '') ?: '',
+        ];
+    }
+
+    /**
+     * Format an Account DB row into the API recipient payload.
+     */
+    protected function formatAccountRecipientRow(object $a): array
+    {
+        $ownerName = $a->owner_name ?: ($a->rel_owner_name ?: ($a->rel_prime_name ?: ''));
+        $ownerEmail = $a->owner_email ?: ($a->rel_owner_email ?: ($a->rel_prime_email ?: ''));
+
+        return [
+            'id' => !empty($a->salesforce_id) ? $a->salesforce_id : (string) $a->id,
+            'local_id' => $a->id,
+            'object_type' => 'Account',
+            'first_name' => '',
+            'last_name' => '',
+            'name' => $a->name ?: 'Unnamed Account',
+            'email' => '',
+            'company' => $a->name ?: '',
+            'phone' => $a->phone ?: '',
+            'owner_id' => $a->owner_id ?: ($a->prime_owner_id ?: ''),
+            'salesforce_owner_id' => $a->owner_id,
+            'prime_owner_id' => $a->prime_owner_id,
+            'owner_name' => $ownerName,
+            'owner_email' => $ownerEmail,
+            'owner_verification_status' => $a->owner_verification_status ?: 'verified',
+            'last_owner_verified_at' => $this->formatIsoTimestamp($a->last_owner_verified_at ?? null),
+            'status' => $a->type ?: 'Active',
+            'opted_out' => 0,
+            'consent_status' => 'valid',
+            'deal_category' => $a->industry ?: 'General',
+            'region' => $a->billing_state ?: 'Global',
+            'country' => $a->billing_country ?: '',
+        ];
     }
 
     /**

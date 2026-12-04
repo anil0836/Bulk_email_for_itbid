@@ -602,7 +602,7 @@ class SalesforceService
     {
         // 1. Check in salesforce_leads
         if (Schema::hasTable('salesforce_leads')) {
-            $lead = SalesforceLead::with(['owner', 'primeOwner', 'salesforceOwner'])
+            $lead = SalesforceLead::with(SalesforceLead::safeRelations())
                 ->where('salesforce_id', $recordId)
                 ->orWhere('id', is_numeric($recordId) ? (int)$recordId : -1)
                 ->first();
@@ -626,7 +626,7 @@ class SalesforceService
 
         // 3. Check in salesforce_accounts
         if (Schema::hasTable('salesforce_accounts')) {
-            $account = SalesforceAccount::with(['owner', 'primeOwner'])
+            $account = SalesforceAccount::with(SalesforceAccount::safeRelations())
                 ->where('salesforce_id', $recordId)
                 ->orWhere('id', is_numeric($recordId) ? (int)$recordId : -1)
                 ->first();
@@ -658,7 +658,7 @@ class SalesforceService
 
         // 1. Check in salesforce_leads
         if (Schema::hasTable('salesforce_leads')) {
-            $lead = SalesforceLead::with(['owner', 'primeOwner', 'salesforceOwner'])
+            $lead = SalesforceLead::with(SalesforceLead::safeRelations())
                 ->whereRaw('LOWER(email) = ?', [strtolower($cleanEmail)])
                 ->first();
 

@@ -434,7 +434,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                                     <span class="input-group-text bg-white border-end-0 text-zinc-400"><i
                                             class="bi bi-search"></i></span>
                                     <input type="text" id="rec-search" class="form-control border-start-0 ps-0"
-                                        placeholder="Search contacts by name or ID..." onkeyup="filterRecipients()">
+                                        placeholder="Search contacts by name or ID..." oninput="debouncedFilterRecipients()">
                                 </div>
                             </div>
                             <div class="col-md-4 col-sm-5 text-end">
@@ -451,6 +451,17 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                                 <li class="list-group-item text-center text-muted py-4">Loading Salesforce records...
                                 </li>
                             </ul>
+                        </div>
+                        <div id="recipient-pagination-bar" class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-1 px-1" style="font-size: 0.75rem;">
+                            <span class="text-zinc-500" id="recipient-pagination-summary">Loading records...</span>
+                            <div class="d-flex align-items-center gap-2">
+                                <button type="button" id="btn-select-all-matching" class="btn btn-link btn-xs p-0 text-decoration-none d-none" onclick="selectAllMatchingRecipients()">
+                                    Select all matching
+                                </button>
+                                <button type="button" id="btn-load-more-recipients" class="btn btn-outline-secondary btn-xs d-none" onclick="loadMoreRecipients()">
+                                    Load More
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -1340,6 +1351,13 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
     let quill = null;
     let selectedRecords = new Set();
     let allRecords = [];
+    const loadedRecordsMap = new Map();
+    let currentRecipientsPage = 1;
+    const recipientsPerPage = 200;
+    let totalMatchingRecipients = 0;
+    let hasMoreRecipients = false;
+    let recipientsAbortController = null;
+    let recipientSearchDebounceTimer = null;
     let attachedFilesList = [];
     let attachedRawFiles = [];
     let recipientMethod = '{{ $isPasteMode ? "paste" : "crm" }}'; // 'crm' or 'paste'
@@ -1906,28 +1924,211 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
         }
     }
 
-    function loadRecipients() {
+    function getActiveLeadTypeFilters() {
+        return Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked'))
+            .map(cb => (cb.value || '').trim())
+            .filter(Boolean);
+    }
+
+    function getActiveCountryFilters() {
+        const vals = new Set();
+        document.querySelectorAll('.filter-country-checkbox:checked').forEach(cb => {
+            [cb.value, cb.dataset.label, cb.dataset.code].forEach(candidate => {
+                const v = (candidate || '').trim();
+                if (v) vals.add(v);
+            });
+        });
+        return Array.from(vals);
+    }
+
+    function updateFilterLabels() {
+        const leadTypeLabel = document.getElementById('label-filter-lead-type');
+        if (leadTypeLabel) {
+            const checkedLabels = Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked'))
+                .map(cb => cb.dataset.label || cb.value);
+            leadTypeLabel.innerText = checkedLabels.length === 0
+                ? 'All Types'
+                : (checkedLabels.length <= 2 ? checkedLabels.join(', ') : `${checkedLabels.length} selected`);
+        }
+
+        const ctyLabel = document.getElementById('label-filter-country');
+        if (ctyLabel) {
+            const checkedLabels = Array.from(document.querySelectorAll('.filter-country-checkbox:checked'))
+                .map(cb => cb.dataset.label || cb.value);
+            ctyLabel.innerText = checkedLabels.length === 0
+                ? 'All Countries'
+                : (checkedLabels.length <= 2 ? checkedLabels.join(', ') : `${checkedLabels.length} selected`);
+        }
+    }
+
+    function buildRecipientsQueryParams(page = 1, extra = {}) {
+        const params = new URLSearchParams();
+        params.set('paginated', '1');
+        params.set('page', String(page));
+        params.set('per_page', String(recipientsPerPage));
+        params.set('type', currentCrmTypeFilter || 'all');
+
+        const search = (document.getElementById('rec-search')?.value || '').trim();
+        if (search) {
+            params.set('search', search);
+        }
+
+        getActiveLeadTypeFilters().forEach(lt => params.append('lead_types[]', lt));
+        getActiveCountryFilters().forEach(cty => params.append('countries[]', cty));
+
+        Object.entries(extra).forEach(([k, v]) => {
+            if (v !== undefined && v !== null && v !== '') {
+                params.set(k, String(v));
+            }
+        });
+
+        return params;
+    }
+
+    function updateRecipientPaginationBar() {
+        const summary = document.getElementById('recipient-pagination-summary');
+        const btnMore = document.getElementById('btn-load-more-recipients');
+        const btnSelectMatching = document.getElementById('btn-select-all-matching');
+
+        if (summary) {
+            if (totalMatchingRecipients === 0) {
+                summary.textContent = '0 matching recipients';
+            } else {
+                summary.textContent = `Showing ${allRecords.length.toLocaleString()} of ${totalMatchingRecipients.toLocaleString()} matching recipients`;
+            }
+        }
+
+        if (btnMore) {
+            if (hasMoreRecipients) {
+                const remaining = Math.max(0, totalMatchingRecipients - allRecords.length);
+                const nextBatch = Math.min(recipientsPerPage, remaining);
+                btnMore.textContent = `Load More (${nextBatch})`;
+                btnMore.disabled = false;
+                btnMore.classList.remove('d-none');
+            } else {
+                btnMore.classList.add('d-none');
+            }
+        }
+
+        if (btnSelectMatching) {
+            if (totalMatchingRecipients > allRecords.length) {
+                btnSelectMatching.textContent = `Select all ${totalMatchingRecipients.toLocaleString()} matching`;
+                btnSelectMatching.disabled = false;
+                btnSelectMatching.classList.remove('d-none');
+            } else {
+                btnSelectMatching.classList.add('d-none');
+            }
+        }
+    }
+
+    function loadRecipients(append = false) {
         const list = document.getElementById('recipient-list');
-        fetch('/api/salesforce/recipients')
+        updateFilterLabels();
+
+        if (!append) {
+            currentRecipientsPage = 1;
+            if (list) {
+                list.innerHTML = '<li class="list-group-item text-center text-muted py-4" style="font-size: 0.8125rem;"><span class="spinner-border spinner-border-sm me-2"></span>Loading Salesforce records...</li>';
+            }
+            const summary = document.getElementById('recipient-pagination-summary');
+            if (summary) summary.textContent = 'Loading records...';
+        } else {
+            const btnMore = document.getElementById('btn-load-more-recipients');
+            if (btnMore) {
+                btnMore.disabled = true;
+                btnMore.textContent = 'Loading...';
+            }
+        }
+
+        if (recipientsAbortController) {
+            recipientsAbortController.abort();
+        }
+        recipientsAbortController = new AbortController();
+
+        const params = buildRecipientsQueryParams(currentRecipientsPage);
+        fetch(`/api/salesforce/recipients?${params.toString()}`, { signal: recipientsAbortController.signal })
             .then(res => {
                 if (!res.ok) {
                     throw new Error(`Server returned HTTP ${res.status}`);
                 }
                 return res.json();
             })
-            .then(records => {
+            .then(payload => {
+                const records = Array.isArray(payload) ? payload : (Array.isArray(payload?.data) ? payload.data : null);
                 if (!Array.isArray(records)) {
-                    throw new Error(records.error || records.message || "Invalid data format received");
+                    throw new Error(payload?.error || payload?.message || "Invalid data format received");
                 }
-                allRecords = records || [];
-                renderLeadPicklistsDropdowns();
+
+                records.forEach(r => {
+                    if (r && r.id !== undefined && r.id !== null) {
+                        loadedRecordsMap.set(String(r.id), r);
+                    }
+                });
+
+                allRecords = append ? [...allRecords, ...records] : records;
+                if (!Array.isArray(payload) && payload?.meta) {
+                    totalMatchingRecipients = Number(payload.meta.total ?? allRecords.length);
+                    hasMoreRecipients = Boolean(payload.meta.has_more);
+                } else {
+                    totalMatchingRecipients = allRecords.length;
+                    hasMoreRecipients = false;
+                }
+
                 renderRecipients(allRecords);
+                updateRecipientPaginationBar();
             })
             .catch(err => {
+                if (err && err.name === 'AbortError') {
+                    return;
+                }
                 console.error("Error loading recipients:", err);
-                if (list) {
+                if (!append && list) {
                     list.innerHTML = `<li class="list-group-item text-center text-danger py-4" style="font-size: 0.8125rem;"><i class="bi bi-exclamation-triangle me-1"></i> Failed to load Salesforce records: ${escapeHtml(err.message)}</li>`;
                 }
+                const summary = document.getElementById('recipient-pagination-summary');
+                if (summary) summary.textContent = 'Failed to load recipients';
+            });
+    }
+
+    function loadMoreRecipients() {
+        if (!hasMoreRecipients) return;
+        currentRecipientsPage += 1;
+        loadRecipients(true);
+    }
+
+    function selectAllMatchingRecipients() {
+        const btn = document.getElementById('btn-select-all-matching');
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = 'Selecting...';
+        }
+
+        const params = buildRecipientsQueryParams(1, { ids_only: '1' });
+        fetch(`/api/salesforce/recipients?${params.toString()}`)
+            .then(res => {
+                if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
+                return res.json();
+            })
+            .then(payload => {
+                const ids = Array.isArray(payload?.ids) ? payload.ids : [];
+                ids.forEach(id => selectedRecords.add(String(id)));
+                document.querySelectorAll('.rec-checkbox').forEach(cb => {
+                    if (selectedRecords.has(String(cb.value))) {
+                        cb.checked = true;
+                    }
+                });
+                if (recipientMethod === 'crm') {
+                    document.getElementById('selected-count').innerText = `${selectedRecords.size} Selected`;
+                }
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = `All ${ids.length.toLocaleString()} matching selected`;
+                }
+            })
+            .catch(err => {
+                console.error("Error selecting matching recipients:", err);
+                alert("Failed to select all matching recipients: " + err.message);
+                updateRecipientPaginationBar();
             });
     }
 
@@ -2300,8 +2501,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
         const ctySearch = document.getElementById('search-filter-country');
         if (ctySearch) filterDropdownMenuOptions(ctySearch, 'menu-filter-country', '.filter-country-item');
 
-        // Re-filter with current checked state
-        filterRecipients();
+        updateFilterLabels();
     }
 
     const renderLeadPicklistsDropdowns = renderPicklistsDropdowns;
@@ -2311,67 +2511,23 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
     function filterRecipientsType(type) {
         currentCrmTypeFilter = type;
         renderPicklistsDropdowns();
-        filterRecipients();
+        loadRecipients(false);
     }
 
     function renderRecipients(records) {
         const list = document.getElementById('recipient-list');
-        
-        let filtered = records;
-        if (currentCrmTypeFilter !== 'all') {
-            filtered = records.filter(r => r.object_type === currentCrmTypeFilter);
-        }
+        if (!list) return;
 
-        // Type filter (Buyer / Seller via lead_type / Lead_Type__c)
-        const activeLeadTypes = Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked')).map(cb => cb.value.trim().toLowerCase());
-        if (activeLeadTypes.length > 0) {
-            filtered = filtered.filter(r => {
-                const rawVal = (r.Lead_Type__c || r.lead_type || '').trim();
-                if (!rawVal) return false;
-                const tokens = rawVal.split(/[;,]+/).map(v => v.trim().toLowerCase()).filter(Boolean);
-                return activeLeadTypes.some(lt => tokens.includes(lt) || rawVal.toLowerCase() === lt);
-            });
-            const checkedLabels = Array.from(document.querySelectorAll('.filter-lead-type-checkbox:checked')).map(cb => cb.dataset.label || cb.value);
-            document.getElementById('label-filter-lead-type').innerText = checkedLabels.length <= 2
-                ? checkedLabels.join(', ')
-                : `${checkedLabels.length} selected`;
-        } else {
-            document.getElementById('label-filter-lead-type').innerText = 'All Types';
-        }
+        updateFilterLabels();
 
-        // Country Picklist filter (Lead.Country_Custom__c / Contact.MailingCountry)
-        const activeCountries = Array.from(document.querySelectorAll('.filter-country-checkbox:checked')).map(cb => ({
-            val: cb.value.trim().toLowerCase(),
-            label: (cb.dataset.label || '').trim().toLowerCase(),
-            code: (cb.dataset.code || '').trim().toLowerCase()
-        }));
-        if (activeCountries.length > 0) {
-            filtered = filtered.filter(r => {
-                const recVal = (r.MailingCountry || r.Country_Custom__c || r.country || '').trim().toLowerCase();
-                const recCode = (r.mailing_country_code || '').trim().toLowerCase();
-                if (!recVal && !recCode) return false;
-                return activeCountries.some(ac => 
-                    (recVal && (recVal === ac.val || recVal === ac.label || (ac.code && recVal === ac.code))) ||
-                    (recCode && (ac.code && recCode === ac.code))
-                );
-            });
-            const checkedLabels = Array.from(document.querySelectorAll('.filter-country-checkbox:checked')).map(cb => cb.dataset.label || cb.value);
-            document.getElementById('label-filter-country').innerText = checkedLabels.length <= 2 
-                ? checkedLabels.join(', ') 
-                : `${checkedLabels.length} selected`;
-        } else {
-            document.getElementById('label-filter-country').innerText = 'All Countries';
-        }
-
-        if (filtered.length === 0) {
+        if (!Array.isArray(records) || records.length === 0) {
             list.innerHTML = '<li class="list-group-item text-center text-muted py-4" style="font-size: 0.8125rem;">No matching Salesforce records accessible.</li>';
             return;
         }
 
-        const showEmail = true;
         let html = '';
-        filtered.forEach(r => {
-            const isChecked = selectedRecords.has(r.id) ? 'checked' : '';
+        records.forEach(r => {
+            const isChecked = selectedRecords.has(String(r.id)) ? 'checked' : '';
             let typeBadge = '<span class="badge bg-warning-soft text-amber-800 me-1" style="font-size: 0.65rem;">Lead</span>';
             if (r.object_type === 'Contact') {
                 typeBadge = '<span class="badge bg-secondary-soft text-zinc-700 me-1" style="font-size: 0.65rem;">Contact</span>';
@@ -2411,34 +2567,47 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
     }
 
     function filterRecipients() {
-        renderRecipients(allRecords);
-        const query = document.getElementById('rec-search').value.toLowerCase();
-        if (query) {
-            const rows = document.querySelectorAll('.recipient-row');
-            rows.forEach(row => {
-                const text = row.innerText.toLowerCase();
-                if (text.includes(query)) {
-                    row.classList.remove('d-none');
-                } else {
-                    row.classList.add('d-none');
-                }
-            });
+        if (recipientSearchDebounceTimer) {
+            clearTimeout(recipientSearchDebounceTimer);
+            recipientSearchDebounceTimer = null;
         }
+        loadRecipients(false);
+    }
+
+    function debouncedFilterRecipients() {
+        if (recipientSearchDebounceTimer) {
+            clearTimeout(recipientSearchDebounceTimer);
+        }
+        recipientSearchDebounceTimer = setTimeout(() => {
+            recipientSearchDebounceTimer = null;
+            loadRecipients(false);
+        }, 300);
     }
 
     function toggleSelectAll(select) {
         const checkboxes = document.querySelectorAll('.rec-checkbox:not(.d-none)');
         checkboxes.forEach(cb => {
             cb.checked = select;
-            handleSelect(cb);
+            if (select) {
+                selectedRecords.add(String(cb.value));
+            } else {
+                selectedRecords.delete(String(cb.value));
+            }
         });
+        if (!select) {
+            selectedRecords.clear();
+        }
+        if (recipientMethod === 'crm') {
+            document.getElementById('selected-count').innerText = `${selectedRecords.size} Selected`;
+        }
+        updateRecipientPaginationBar();
     }
 
     function handleSelect(cb) {
         if (cb.checked) {
-            selectedRecords.add(cb.value);
+            selectedRecords.add(String(cb.value));
         } else {
-            selectedRecords.delete(cb.value);
+            selectedRecords.delete(String(cb.value));
         }
         if (recipientMethod === 'crm') {
             document.getElementById('selected-count').innerText = `${selectedRecords.size} Selected`;
@@ -3117,16 +3286,41 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
         recSelect.innerHTML = '';
 
         if (selectedRecords.size > 0) {
-            Array.from(selectedRecords).forEach(id => {
-                const rec = allRecords.find(r => r.id == id);
-                if (rec) {
-                    const opt = document.createElement('option');
-                    opt.value = rec.id;
-                    const rName = rec.name || (rec.first_name + ' ' + rec.last_name);
-                    opt.textContent = `${rName} (${rec.email}) [${rec.object_type || 'CRM'}]`;
-                    recSelect.appendChild(opt);
-                }
+            const selectedIds = Array.from(selectedRecords);
+            const missingIds = selectedIds.filter(id => !loadedRecordsMap.has(String(id))).slice(0, 25);
+            const appendOpt = (rec) => {
+                const opt = document.createElement('option');
+                opt.value = rec.id;
+                const rName = rec.name || ((rec.first_name || '') + ' ' + (rec.last_name || '')).trim() || rec.email || 'Unnamed Record';
+                opt.textContent = `${rName} (${rec.email || 'No Email'}) [${rec.object_type || 'CRM'}]`;
+                recSelect.appendChild(opt);
+            };
+
+            selectedIds.slice(0, 50).forEach(id => {
+                const rec = loadedRecordsMap.get(String(id)) || allRecords.find(r => String(r.id) === String(id));
+                if (rec) appendOpt(rec);
             });
+
+            if (missingIds.length > 0 && recSelect.options.length < 25) {
+                const params = new URLSearchParams();
+                missingIds.forEach(id => params.append('ids[]', id));
+                fetch(`/api/salesforce/recipients?${params.toString()}`)
+                    .then(res => res.ok ? res.json() : [])
+                    .then(recs => {
+                        if (Array.isArray(recs)) {
+                            recs.forEach(r => {
+                                if (r && r.id !== undefined) {
+                                    loadedRecordsMap.set(String(r.id), r);
+                                }
+                            });
+                            const hadDemo = recSelect.options.length === 1 && recSelect.options[0].value === '';
+                            if (hadDemo && recs.length > 0) recSelect.innerHTML = '';
+                            recs.forEach(appendOpt);
+                            refreshLivePreviewModal();
+                        }
+                    })
+                    .catch(() => {});
+            }
         }
 
         if (recSelect.options.length === 0) {

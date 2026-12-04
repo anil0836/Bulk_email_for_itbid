@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\Schema;
 
 class SalesforceLead extends Model
 {
@@ -60,6 +61,25 @@ class SalesforceLead extends Model
         'last_owner_verified_at' => 'datetime',
         'raw_data' => 'array',
     ];
+
+    /**
+     * Resolve eager-loadable relationship names whose backing tables exist.
+     *
+     * @return string[]
+     */
+    public static function safeRelations(): array
+    {
+        $relations = [];
+        if (Schema::hasTable('salesforce_users')) {
+            $relations[] = 'owner';
+        }
+        if (Schema::hasTable('salesforce_sf_users')) {
+            $relations[] = 'primeOwner';
+            $relations[] = 'salesforceOwner';
+        }
+
+        return $relations;
+    }
 
     /**
      * Relationship: Salesforce User who owns this Lead (Standard User)

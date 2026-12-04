@@ -221,20 +221,36 @@
             }
         };
 
+        function safeStorageGet(key, fallback) {
+            try {
+                return localStorage.getItem(key) || fallback;
+            } catch (e) {
+                return fallback;
+            }
+        }
+
+        function safeStorageSet(key, value) {
+            try {
+                localStorage.setItem(key, value);
+            } catch (e) {
+                // Ignore storage errors when browser tracking prevention blocks storage
+            }
+        }
+
         function changeTheme(themeName) {
             const selected = themes[themeName] || themes.indigo;
             const root = document.documentElement;
             for (const [key, value] of Object.entries(selected.vars)) {
                 root.style.setProperty(key, value);
             }
-            localStorage.setItem('selected-theme', themeName);
+            safeStorageSet('selected-theme', themeName);
 
             document.querySelectorAll('.palette-check').forEach(el => el.classList.add('d-none'));
             const activeIndicator = document.getElementById(`theme-check-${themeName}`);
             if (activeIndicator) activeIndicator.classList.remove('d-none');
         }
 
-        const savedTheme = localStorage.getItem('selected-theme') || 'indigo';
+        const savedTheme = safeStorageGet('selected-theme', 'indigo');
         changeTheme(savedTheme);
     </script>
     <style>

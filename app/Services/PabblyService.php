@@ -49,7 +49,8 @@ class PabblyService
         ?string $deliveryServerId = null,
         ?string $replyTo = null,
         ?string $campaignName = null,
-        ?string $existingPabblyCampaignId = null
+        ?string $existingPabblyCampaignId = null,
+        bool $exactCampaignName = false
     ): array {
         return $this->sendBulk(
             [$recipientEmail],
@@ -60,8 +61,37 @@ class PabblyService
             $deliveryServerId,
             $replyTo,
             $campaignName,
-            $existingPabblyCampaignId
+            $existingPabblyCampaignId,
+            $exactCampaignName
         );
+    }
+
+    /**
+     * Build a guaranteed-unique Pabbly campaign name using a deterministic seed plus random entropy.
+     * Prevents collisions across processes and whitespace-normalizing checks on Pabbly.
+     */
+    public function buildGuaranteedUniqueCampaignName(string $subject, string|int|null $uniqueSeed = null): string
+    {
+        $clean = preg_replace('/\s+/u', ' ', trim($subject)) ?: 'Campaign';
+        $base = Str::limit($clean, 65, '');
+
+        for ($i = 0; $i < 20; $i++) {
+            $entropy = bin2hex(random_bytes(3));
+            $tag = ($uniqueSeed !== null && $uniqueSeed !== '')
+                ? "{$uniqueSeed}-{$entropy}"
+                : $entropy;
+            $candidate = "{$base} [{$tag}]";
+
+            if (!isset(self::$generatedCampaignNames[$candidate])) {
+                self::$generatedCampaignNames[$candidate] = true;
+                return $candidate;
+            }
+        }
+
+        $fallback = "{$base} [" . Str::uuid()->toString() . ']';
+        self::$generatedCampaignNames[$fallback] = true;
+
+        return $fallback;
     }
 
     /**
@@ -100,6 +130,11 @@ class PabblyService
                     }
                 }
                 $candidate = implode('', $parts);
+                if ($candidate === $clean) {
+                    $gapIdx = 1 + (2 * random_int(0, count($words) - 2));
+                    $parts[$gapIdx] = str_repeat(' ', random_int(2, max(2, $maxSpaces)));
+                    $candidate = implode('', $parts);
+                }
             } else {
                 // Single word: inject spaces between letters
                 $letters = preg_split('//u', $clean, -1, PREG_SPLIT_NO_EMPTY);
@@ -143,7 +178,8 @@ class PabblyService
         ?string $deliveryServerId = null,
         ?string $replyTo = null,
         ?string $campaignName = null,
-        ?string $existingPabblyCampaignId = null
+        ?string $existingPabblyCampaignId = null,
+        bool $exactCampaignName = false
     ): array {
         if (empty($this->apiKey)) {
             throw new RuntimeException('PABBLY_API_KEY is not configured in .env');
@@ -155,13 +191,24 @@ class PabblyService
         $replyToEmail = $replyTo ?: $this->replyTo;
 
         $pabblyCampaignId = $existingPabblyCampaignId;
+        $usedCampaignName = $campaignName;
 
         // 1. Create Campaign in Pabbly with uniqueness protection & retry on name collision (skip if already created)
         if (empty($pabblyCampaignId)) {
-            $maxAttempts = 3;
+            $maxAttempts = 6;
 
             for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
-                $generatedCampaignName = $this->generateUniqueCampaignName($subject, $campaignName, $attempt);
+                if ($exactCampaignName && !empty($campaignName) && $attempt === 1) {
+                    $generatedCampaignName = trim($campaignName);
+                    self::$generatedCampaignNames[$generatedCampaignName] = true;
+                } elseif ($exactCampaignName || $attempt >= 3) {
+                    // Guaranteed unique fallback avoids repeated whitespace-only collisions on Pabbly
+                    $generatedCampaignName = $this->buildGuaranteedUniqueCampaignName($subject, 'r' . $attempt);
+                } else {
+                    $generatedCampaignName = $this->generateUniqueCampaignName($subject, $campaignName, $attempt);
+                }
+
+                $usedCampaignName = $generatedCampaignName;
 
                 $campaignPayload = [
                     'campaignDetails' => [
@@ -201,10 +248,13 @@ class PabblyService
                 }
 
                 // Self-healing: if campaign name collides within business, regenerate and retry
-                if ($attempt < $maxAttempts && (
-                    stripos((string)$err, 'campaign name must be unique') !== false ||
-                    stripos((string)$err, 'already exists') !== false
-                )) {
+                $errLower = strtolower((string) $err);
+                $isDuplicateName = str_contains($errLower, 'campaign name must be unique')
+                    || str_contains($errLower, 'unique campaign name')
+                    || str_contains($errLower, 'already exists')
+                    || (str_contains($errLower, 'campaign') && str_contains($errLower, 'unique'));
+
+                if ($attempt < $maxAttempts && $isDuplicateName) {
                     Log::warning("[PabblyService] Duplicate campaign name collision on attempt {$attempt} ('{$generatedCampaignName}'): {$err}. Retrying with fresh unique name...");
                     usleep(100000); // 100ms jitter
                     continue;
@@ -282,6 +332,7 @@ class PabblyService
         return [
             'success' => true,
             'pabbly_campaign_id' => $pabblyCampaignId,
+            'pabbly_campaign_name' => $usedCampaignName,
             'queued' => $sendData['data']['queued'] ?? count($recipientEmails),
             'response' => $sendData,
         ];

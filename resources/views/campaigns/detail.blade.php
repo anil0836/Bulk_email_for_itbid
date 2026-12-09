@@ -201,7 +201,11 @@
                                         style="font-size: 0.75rem;">0% Complete</small>
                                 </div>
                             </div>
-                            <div class="d-flex align-items-center gap-2">
+                            <div class="d-flex align-items-center gap-2 flex-wrap">
+                                <button class="btn btn-primary btn-sm d-none" id="btn-process-queued"
+                                    onclick="toggleQueuedBatchRunner()" title="Process remaining queued emails for this campaign with unique Pabbly campaign names">
+                                    <i class="bi bi-send-check"></i> <span id="btn-process-queued-label">Process Queued Emails</span>
+                                </button>
                                 <button class="btn btn-outline-secondary btn-sm" id="btn-toggle-sidebar"
                                     onclick="toggleSidebarView()" title="Toggle Campaigns Sidebar">
                                     <i class="bi bi-layout-sidebar-inset"></i> <span id="toggle-sidebar-label">Hide
@@ -212,6 +216,7 @@
                                 </a>
                             </div>
                         </div>
+                        <div id="queued-runner-status" class="alert alert-info py-2 px-3 mt-3 mb-0 d-none" style="font-size: 0.8rem;"></div>
                     </div>
                 </div>
             </div>
@@ -493,6 +498,14 @@
     let currentCampaignLogs = [];
     let currentFilteredEmails = [];
     let selectedRecipientLogId = null;
+    let isBatchRunnerActive = false;
+    let stopBatchRunnerRequested = false;
+    let sessionBatchDispatched = 0;
+    const canProcessQueued = @json(
+        (auth()->user()?->can('bulk-mail.send') ?? false)
+        || (auth()->user()?->can('campaign.create') ?? false)
+        || (auth()->user()?->can('team-campaigns.approve') ?? false)
+    );
 
     // Interactive Sidebar Campaigns State
     const serverSidebarData = @json($sidebarCampaigns ?? []);
@@ -1165,6 +1178,7 @@
 
                 renderLogs(logs);
                 formatAuditPayload(c, logs);
+                updateQueuedRunnerButton(c, logs);
             })
             .catch(err => {
                 console.error("Error fetching campaign details:", err);
@@ -1403,6 +1417,118 @@
         navigator.clipboard.writeText(text).then(() => {
             alert("Audit JSON copied!");
         });
+    }
+
+    function sleepMs(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function updateQueuedRunnerButton(campaign, logs) {
+        const btn = document.getElementById('btn-process-queued');
+        const label = document.getElementById('btn-process-queued-label');
+        if (!btn || !label) return;
+
+        const queuedCount = Array.isArray(logs)
+            ? logs.filter(l => l.decision === 'approved' && l.delivery_status === 'queued' && !l.sent_at).length
+            : 0;
+        const canRunStatus = ['approved', 'queued', 'sending', 'completed'].includes(campaign.status);
+
+        if (!canProcessQueued || !canRunStatus || queuedCount === 0) {
+            if (!isBatchRunnerActive) {
+                btn.classList.add('d-none');
+            }
+            return;
+        }
+
+        btn.classList.remove('d-none');
+        if (isBatchRunnerActive) {
+            btn.className = 'btn btn-warning btn-sm';
+            label.innerText = stopBatchRunnerRequested ? 'Stopping...' : `Pause Queue Runner (${queuedCount} left)`;
+        } else {
+            btn.className = 'btn btn-primary btn-sm';
+            label.innerText = `Run Queued Emails (${queuedCount})`;
+        }
+    }
+
+    async function toggleQueuedBatchRunner() {
+        const statusEl = document.getElementById('queued-runner-status');
+        if (isBatchRunnerActive) {
+            stopBatchRunnerRequested = true;
+            if (statusEl) {
+                statusEl.classList.remove('d-none');
+                statusEl.innerText = 'Pausing after current batch finishes...';
+            }
+            return;
+        }
+
+        isBatchRunnerActive = true;
+        stopBatchRunnerRequested = false;
+        sessionBatchDispatched = 0;
+
+        const btn = document.getElementById('btn-process-queued');
+        const label = document.getElementById('btn-process-queued-label');
+        if (btn) btn.className = 'btn btn-warning btn-sm';
+        if (label) label.innerText = 'Pause Queue Runner';
+        if (statusEl) {
+            statusEl.className = 'alert alert-info py-2 px-3 mt-3 mb-0';
+            statusEl.innerText = 'Starting targeted dispatch with unique Pabbly campaign names for this campaign...';
+        }
+
+        try {
+            let isFirstBatch = true;
+            while (!stopBatchRunnerRequested) {
+                const res = await fetch(`/api/campaign/${campaignId}/process-queued`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    body: JSON.stringify({ batch_size: 3, force: isFirstBatch })
+                });
+                isFirstBatch = false;
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || data.message || `HTTP ${res.status}`);
+                }
+
+                sessionBatchDispatched += (data.processed || 0);
+                const rem = data.remaining_queued ?? 0;
+
+                if (statusEl) {
+                    statusEl.className = rem === 0 ? 'alert alert-success py-2 px-3 mt-3 mb-0' : 'alert alert-info py-2 px-3 mt-3 mb-0';
+                    statusEl.innerText = rem === 0
+                        ? `Completed! Dispatched ${sessionBatchDispatched} queued email(s) for this campaign.`
+                        : `Dispatched ${sessionBatchDispatched} email(s) so far (${rem} queued remaining)...`;
+                }
+
+                fetchCampaignDetails();
+
+                if (rem === 0 || stopBatchRunnerRequested) {
+                    break;
+                }
+
+                if ((data.cooldown_seconds || 0) > 0) {
+                    const waitSec = data.cooldown_seconds + 1;
+                    if (statusEl) {
+                        statusEl.className = 'alert alert-warning py-2 px-3 mt-3 mb-0';
+                        statusEl.innerText = `Rate-limit cooldown active. Waiting ${waitSec}s before resuming (${rem} remaining)...`;
+                    }
+                    await sleepMs(waitSec * 1000);
+                } else if ((data.processed || 0) === 0 && (!Array.isArray(data.events) || data.events.length === 0)) {
+                    if (statusEl) {
+                        statusEl.className = 'alert alert-warning py-2 px-3 mt-3 mb-0';
+                        statusEl.innerText = `No emails dispatched in last pass (${rem} queued remaining). Stopping.`;
+                    }
+                    break;
+                }
+            }
+        } catch (err) {
+            if (statusEl) {
+                statusEl.className = 'alert alert-danger py-2 px-3 mt-3 mb-0';
+                statusEl.innerText = `Queue runner error: ${err.message || 'Unknown error'}`;
+            }
+        } finally {
+            isBatchRunnerActive = false;
+            stopBatchRunnerRequested = false;
+            fetchCampaignDetails();
+        }
     }
 
     function escapeHtml(text) {

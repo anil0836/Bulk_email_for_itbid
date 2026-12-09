@@ -1814,6 +1814,96 @@ class CampaignController extends Controller
     }
 
     /**
+     * Process a batch of existing queued emails for ONE specific approved campaign with unique Pabbly campaign names.
+     */
+    public function apiProcessQueued(string $campaignId, Request $request)
+    {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user) {
+            return response()->json(['error' => 'Unauthorized'], 401);
+        }
+
+        if (
+            !$user->can('bulk-mail.send')
+            && !$user->can('campaign.create')
+            && !$user->can('team-campaigns.approve')
+        ) {
+            return response()->json(['error' => 'Unauthorized. Permission required to process queued campaign emails.'], 403);
+        }
+
+        if (!Campaign::where('id', $campaignId)->exists()) {
+            return response()->json(['error' => 'Campaign not found.'], 404);
+        }
+
+        $campaign = Campaign::accessibleBy($user)->find($campaignId);
+        if (!$campaign) {
+            return response()->json(['error' => 'Unauthorized access to campaign.'], 403);
+        }
+
+        if (!$campaign->isFullyApproved()) {
+            return response()->json(['error' => "Campaign is not approved for sending (status: {$campaign->status})."], 422);
+        }
+
+        if ($campaign->status === 'scheduled' && $campaign->scheduled_at && $campaign->scheduled_at->isFuture()) {
+            return response()->json(['error' => 'Campaign is scheduled for future dispatch.'], 422);
+        }
+
+        $rateLimiter = app(\App\Services\PabblyRateLimiterService::class);
+        $pabblyApiKey = (string) config('pabbly.api_key', '');
+        if ($request->boolean('force')) {
+            $this->processingService->forcePrepareCampaignQueue($campaign->id, $pabblyApiKey);
+        } elseif ($request->boolean('clear_cooldown') && $user->isAdminRole()) {
+            $rateLimiter->clearState($pabblyApiKey);
+        }
+
+        $batchSize = max(1, min(10, (int) $request->input('batch_size', 3)));
+        $events = [];
+
+        @set_time_limit(120);
+        $processed = $this->processingService->processQueuedEmails(
+            maxEmails: $batchSize,
+            maxExecutionSeconds: 25,
+            campaignId: $campaign->id,
+            useUniqueCampaignName: true,
+            onRecipientProcessed: function (array $event) use (&$events): void {
+                $events[] = $event;
+            }
+        );
+
+        $campaign->refresh();
+        $remainingQueued = $this->processingService->countRemainingQueued($campaign->id);
+
+        $waitSeconds = 0;
+        if ($rateLimiter->isInCooldown($pabblyApiKey)) {
+            $waitSeconds = max(1, $rateLimiter->getCooldownRemainingSeconds($pabblyApiKey));
+        } else {
+            $earliestRetry = $this->processingService->getEarliestRetryTimestamp($campaign->id);
+            if ($earliestRetry && $earliestRetry->isFuture()) {
+                $waitSeconds = max(1, (int) Carbon::now()->diffInSeconds($earliestRetry, false));
+            }
+        }
+
+        if ($processed > 0) {
+            $this->auditService->logActivity(
+                $user->id,
+                'Process Queued Campaign Batch',
+                "Dispatched {$processed} queued email(s) for campaign '{$campaign->subject}' (ID: {$campaign->id}); {$remainingQueued} remaining.",
+                $request->ip()
+            );
+        }
+
+        return response()->json([
+            'success' => true,
+            'campaign_id' => $campaign->id,
+            'campaign_status' => $campaign->status,
+            'processed' => $processed,
+            'remaining_queued' => $remainingQueued,
+            'cooldown_seconds' => $waitSeconds,
+            'events' => $events,
+        ]);
+    }
+
+    /**
      * Legacy attachment download endpoint (backward compatible, now publicly accessible without auth).
      */
     public function downloadAttachment(string $campaignId, string $filename)

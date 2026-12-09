@@ -48,15 +48,104 @@ class CampaignProcessingService
     }
 
     /**
+     * Build the base query for eligible queued, approved, unsent recipients of a campaign.
+     */
+    public function getEligibleQueuedQuery(string $campaignId, bool $readyForRetryOnly = true)
+    {
+        $query = RecipientLog::where('campaign_id', $campaignId)
+            ->where('delivery_status', 'queued')
+            ->where('decision', 'approved')
+            ->whereNull('sent_at');
+
+        if ($readyForRetryOnly && $this->hasRetryColumns()) {
+            $now = Carbon::now();
+            $query->where(function ($q) use ($now) {
+                $q->whereNull('next_retry_at')
+                  ->orWhere('next_retry_at', '<=', $now);
+            });
+        }
+
+        return $query;
+    }
+
+    /**
+     * Count all remaining queued, approved, unsent recipients for a specific campaign.
+     */
+    public function countRemainingQueued(string $campaignId): int
+    {
+        return $this->getEligibleQueuedQuery($campaignId, readyForRetryOnly: false)->count();
+    }
+
+    /**
+     * Return the earliest future retry timestamp among queued recipients of a campaign, if any.
+     */
+    public function getEarliestRetryTimestamp(string $campaignId): ?Carbon
+    {
+        if (!$this->hasRetryColumns()) {
+            return null;
+        }
+
+        $nextRetry = RecipientLog::where('campaign_id', $campaignId)
+            ->where('delivery_status', 'queued')
+            ->where('decision', 'approved')
+            ->whereNull('sent_at')
+            ->where('next_retry_at', '>', Carbon::now())
+            ->min('next_retry_at');
+
+        return $nextRetry ? Carbon::parse($nextRetry) : null;
+    }
+
+    /**
+     * Forcefully clear Pabbly rate-limit cooldown state and any pending retry delays
+     * on existing queued unsent recipients of a single campaign so dispatch can resume immediately.
+     */
+    public function forcePrepareCampaignQueue(string $campaignId, ?string $apiKey = null): int
+    {
+        $resolvedKey = $apiKey !== null ? $apiKey : (string) config('pabbly.api_key', '');
+        $this->rateLimiter->clearState($resolvedKey);
+
+        if (!$this->hasRetryColumns()) {
+            return 0;
+        }
+
+        return RecipientLog::where('campaign_id', $campaignId)
+            ->where('delivery_status', 'queued')
+            ->where('decision', 'approved')
+            ->whereNull('sent_at')
+            ->whereNotNull('next_retry_at')
+            ->update(['next_retry_at' => null]);
+    }
+
+    /**
+     * Invoke an optional recipient progress callback cleanly.
+     */
+    protected function notifyProgress(?callable $callback, array $payload): void
+    {
+        if ($callback !== null) {
+            $callback($payload);
+        }
+    }
+
+    /**
      * Processes queued and scheduled campaigns.
      * Enforces rate limiting, concurrency protection, and intelligent retries.
      *
      * @param int|null $maxEmails Maximum emails to process in this run
      * @param int|null $maxExecutionSeconds Maximum run time in seconds
+     * @param string|null $campaignId Optional specific Campaign UUID to restrict processing to
+     * @param string|null $campaignSubject Optional exact campaign subject to restrict processing to
+     * @param bool $useUniqueCampaignName Trigger each recipient with an explicitly generated unique Pabbly campaign name
+     * @param callable|null $onRecipientProcessed Optional callback invoked after each recipient outcome
      * @return int Count of dispatched emails
      */
-    public function processQueuedEmails(?int $maxEmails = null, ?int $maxExecutionSeconds = null): int
-    {
+    public function processQueuedEmails(
+        ?int $maxEmails = null,
+        ?int $maxExecutionSeconds = null,
+        ?string $campaignId = null,
+        ?string $campaignSubject = null,
+        bool $useUniqueCampaignName = false,
+        ?callable $onRecipientProcessed = null
+    ): int {
         $startTime = microtime(true);
         $now = Carbon::now();
         $processedCount = 0;
@@ -70,10 +159,26 @@ class CampaignProcessingService
             return 0;
         }
 
-        // Find campaigns in 'queued', 'sending', or 'scheduled' (whose time has arrived)
-        $campaigns = Campaign::with('user')
-            ->where(function ($query) use ($now) {
-                $query->whereIn('status', ['queued', 'sending'])
+        $targetCampaignId = $campaignId !== null ? trim($campaignId) : null;
+        $targetSubject = $campaignSubject !== null ? trim($campaignSubject) : null;
+        $isTargeted = ($targetCampaignId !== null && $targetCampaignId !== '')
+            || ($targetSubject !== null && $targetSubject !== '');
+
+        // Find campaigns in 'queued', 'sending', or 'scheduled' (whose time has arrived),
+        // or approved/completed when explicitly targeting a campaign with remaining queued rows.
+        $campaignsQuery = Campaign::with('user');
+
+        if ($targetCampaignId !== null && $targetCampaignId !== '') {
+            $campaignsQuery->where('id', $targetCampaignId);
+        }
+        if ($targetSubject !== null && $targetSubject !== '') {
+            $campaignsQuery->where('subject', $targetSubject);
+        }
+
+        $campaigns = $campaignsQuery
+            ->where(function ($query) use ($now, $isTargeted) {
+                $statuses = $isTargeted ? ['approved', 'queued', 'sending', 'completed'] : ['queued', 'sending'];
+                $query->whereIn('status', $statuses)
                       ->orWhere(function ($q) use ($now) {
                           $q->where('status', 'scheduled')
                             ->where('scheduled_at', '<=', $now);
@@ -104,40 +209,23 @@ class CampaignProcessingService
 
             $campaignId = $campaign->id;
             $appUsername = $campaign->user ? $campaign->user->username : 'admin';
-            $sendingDomain = $campaign->sending_domain;
 
-            // Transition status to 'sending' if 'queued' or 'scheduled'
-            if (in_array($campaign->status, ['queued', 'scheduled'])) {
+            // Transition status to 'sending' if 'approved', 'queued', or 'scheduled'
+            if (in_array($campaign->status, ['approved', 'queued', 'scheduled'], true)) {
                 $campaign->update(['status' => 'sending']);
                 RecipientLog::where('campaign_id', $campaignId)
                     ->where('delivery_status', 'scheduled')
                     ->update(['delivery_status' => 'queued']);
             }
 
-            // Find all queued approved recipients eligible for dispatch (not in retry delay)
-            $recipientsQuery = RecipientLog::where('campaign_id', $campaignId)
-                ->where('delivery_status', 'queued')
-                ->where('decision', 'approved');
-
-            if ($this->hasRetryColumns()) {
-                $recipientsQuery->where(function ($q) use ($now) {
-                    $q->whereNull('next_retry_at')
-                      ->orWhere('next_retry_at', '<=', $now);
-                });
-            }
-
-            $recipients = $recipientsQuery->orderBy('created_at', 'asc')->get();
+            // Find all queued approved unsent recipients eligible for dispatch (not in retry delay)
+            $recipients = $this->getEligibleQueuedQuery($campaignId, readyForRetryOnly: true)
+                ->orderBy('created_at', 'asc')
+                ->orderBy('id', 'asc')
+                ->get();
 
             if ($recipients->isEmpty()) {
-                $waitingRetry = false;
-                if ($this->hasRetryColumns()) {
-                    // Check if any recipients are still waiting for retry
-                    $waitingRetry = RecipientLog::where('campaign_id', $campaignId)
-                        ->where('delivery_status', 'queued')
-                        ->where('decision', 'approved')
-                        ->where('next_retry_at', '>', $now)
-                        ->exists();
-                }
+                $waitingRetry = $this->getEarliestRetryTimestamp($campaignId) !== null;
 
                 if (!$waitingRetry) {
                     // No more queued recipients and none waiting for retry, mark completed
@@ -214,6 +302,12 @@ class CampaignProcessingService
 
                         $campaign->decrement('total_approved');
                         $campaign->increment('total_blocked');
+                        $this->notifyProgress($onRecipientProcessed, [
+                            'status' => 'blocked',
+                            'reason' => 'GLOBAL_SUPPRESSION',
+                            'email' => $email,
+                            'recipient_log_id' => $recLogId,
+                        ]);
                         continue;
                     }
 
@@ -256,6 +350,12 @@ class CampaignProcessingService
 
                         $campaign->decrement('total_approved');
                         $campaign->increment('total_blocked');
+                        $this->notifyProgress($onRecipientProcessed, [
+                            'status' => 'blocked',
+                            'reason' => $reason,
+                            'email' => $email,
+                            'recipient_log_id' => $recLogId,
+                        ]);
                         continue;
                     }
 
@@ -278,6 +378,13 @@ class CampaignProcessingService
                     // Send via Pabbly if configured, or simulate if testing
                     $usePabbly = !empty($pabblyApiKey) && (!app()->environment('testing') || config('pabbly.force_pabbly_in_testing', false));
 
+                    $uniquePabblyCampaignName = $useUniqueCampaignName
+                        ? $this->pabblyService->buildGuaranteedUniqueCampaignName(
+                            $personalizedSubject ?: $campaign->subject,
+                            $recLogId
+                        )
+                        : null;
+
                     if ($usePabbly) {
                         $existingPabblyId = $recipient->provider_message_id;
                         if ($existingPabblyId && str_starts_with($existingPabblyId, 'msg-')) {
@@ -295,7 +402,9 @@ class CampaignProcessingService
                                 $fromName,
                                 $deliveryServerId,
                                 $replyToEmail,
-                                existingPabblyCampaignId: $existingPabblyId
+                                campaignName: $uniquePabblyCampaignName,
+                                existingPabblyCampaignId: $existingPabblyId,
+                                exactCampaignName: $useUniqueCampaignName
                             );
 
                             $providerMsgId = $pabblyResult['pabbly_campaign_id'] ?? $providerMsgId;
@@ -319,26 +428,63 @@ class CampaignProcessingService
                             }
 
                             $processedCount++;
+                            $this->notifyProgress($onRecipientProcessed, [
+                                'status' => 'sent',
+                                'email' => $email,
+                                'recipient_log_id' => $recLogId,
+                                'pabbly_campaign_id' => $providerMsgId,
+                                'pabbly_campaign_name' => $pabblyResult['pabbly_campaign_name'] ?? $uniquePabblyCampaignName,
+                            ]);
                         } catch (PabblyRateLimitException $e) {
                             $this->handleRateLimitFailure($recipient, $e, $campaignId, $pabblyApiKey);
+                            $this->notifyProgress($onRecipientProcessed, [
+                                'status' => 'retrying',
+                                'email' => $email,
+                                'recipient_log_id' => $recLogId,
+                                'error' => $e->getMessage(),
+                            ]);
                             $campaignHaltedDueToCooldown = true;
                             break;
                         } catch (PabblyApiException $e) {
                             if ($e->isRetryable()) {
                                 $this->handleRetryableFailure($recipient, $e, $campaignId, $pabblyApiKey);
+                                $this->notifyProgress($onRecipientProcessed, [
+                                    'status' => 'retrying',
+                                    'email' => $email,
+                                    'recipient_log_id' => $recLogId,
+                                    'error' => $e->getMessage(),
+                                ]);
                                 $campaignHaltedDueToCooldown = true;
                                 break;
                             } else {
                                 $this->handlePermanentFailure($recipient, $e);
+                                $this->notifyProgress($onRecipientProcessed, [
+                                    'status' => 'failed',
+                                    'email' => $email,
+                                    'recipient_log_id' => $recLogId,
+                                    'error' => $e->getMessage(),
+                                ]);
                             }
                         } catch (Throwable $e) {
                             if (stripos($e->getMessage(), 'Too many requests') !== false || stripos($e->getMessage(), 'rate limit') !== false) {
                                 $rateLimitEx = new PabblyRateLimitException($e->getMessage(), 429);
                                 $this->handleRateLimitFailure($recipient, $rateLimitEx, $campaignId, $pabblyApiKey);
+                                $this->notifyProgress($onRecipientProcessed, [
+                                    'status' => 'retrying',
+                                    'email' => $email,
+                                    'recipient_log_id' => $recLogId,
+                                    'error' => $e->getMessage(),
+                                ]);
                                 $campaignHaltedDueToCooldown = true;
                                 break;
                             } else {
                                 $this->handlePermanentFailure($recipient, $e);
+                                $this->notifyProgress($onRecipientProcessed, [
+                                    'status' => 'failed',
+                                    'email' => $email,
+                                    'recipient_log_id' => $recLogId,
+                                    'error' => $e->getMessage(),
+                                ]);
                             }
                         }
                     } else {
@@ -362,6 +508,13 @@ class CampaignProcessingService
                         }
 
                         $processedCount++;
+                        $this->notifyProgress($onRecipientProcessed, [
+                            'status' => 'sent',
+                            'email' => $email,
+                            'recipient_log_id' => $recLogId,
+                            'pabbly_campaign_id' => $providerMsgId,
+                            'pabbly_campaign_name' => $uniquePabblyCampaignName,
+                        ]);
                     }
                 } finally {
                     $recipientLock->release();
@@ -370,10 +523,7 @@ class CampaignProcessingService
 
             // Check if all queued recipients for this campaign have finished (unless paused due to rate-limit cooldown)
             if (!$campaignHaltedDueToCooldown) {
-                $remaining = RecipientLog::where('campaign_id', $campaignId)
-                    ->where('delivery_status', 'queued')
-                    ->where('decision', 'approved')
-                    ->count();
+                $remaining = $this->countRemainingQueued($campaignId);
 
                 if ($remaining === 0) {
                     $campaign->update(['status' => 'completed']);

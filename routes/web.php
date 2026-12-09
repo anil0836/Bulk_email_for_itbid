@@ -210,6 +210,11 @@ Route::middleware(['app_auth'])->group(function () {
         Route::post('/api/campaign/approve', [CampaignController::class, 'apiApprove'])->name('api.campaign.approve');
     });
 
+    Route::middleware(['permission:bulk-mail.send|campaign.create|team-campaigns.approve'])->group(function () {
+        Route::post('/api/campaign/{campaign_id}/process-queued', [CampaignController::class, 'apiProcessQueued'])
+            ->name('api.campaign.process_queued');
+    });
+
     // Inbound Replies API
     Route::middleware(['permission:inbound-replies.view'])->group(function () {
         Route::get('/api/replies', [RepliesController::class, 'apiReplies'])->name('api.replies');

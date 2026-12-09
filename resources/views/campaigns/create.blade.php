@@ -304,11 +304,15 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                                             $contactPicklists['OwnerName']['values'] ?? [],
                                             $leadPicklists['OwnerName']['values'] ?? []
                                         );
-                                        $leadTypePicklists = $mergeUniqueValues(
-                                            [['label' => 'Buyer', 'value' => 'Buyer'], ['label' => 'Supplier', 'value' => 'Supplier']],
-                                            $contactPicklists['Lead_Type__c']['values'] ?? [],
-                                            $leadPicklists['Lead_Type__c']['values'] ?? []
-                                        );
+                                        $excludedLeadTypes = ['buyer', 'seller', 'test'];
+                                        $leadTypePicklists = array_values(array_filter(
+                                            $mergeUniqueValues(
+                                                [['label' => 'Supplier', 'value' => 'Supplier']],
+                                                $contactPicklists['Lead_Type__c']['values'] ?? [],
+                                                $leadPicklists['Lead_Type__c']['values'] ?? []
+                                            ),
+                                            fn ($opt) => !in_array(strtolower(trim((string) (is_array($opt) ? ($opt['value'] ?? '') : $opt))), $excludedLeadTypes, true)
+                                        ));
                                         $countryPicklists = $mergeUniqueValues(
                                             $contactPicklists['MailingCountry']['values'] ?? [],
                                             $leadPicklists['Country_Custom__c']['values'] ?? []
@@ -2299,6 +2303,8 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
             );
         }
 
+        const excludedLeadTypes = new Set(['buyer', 'seller', 'test']);
+
         // Supplement with distinct values from loaded records
         if (Array.isArray(allRecords) && allRecords.length > 0) {
             const recordsToInspect = currentCrmTypeFilter === 'all'
@@ -2325,12 +2331,13 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                 };
             }
 
-            const leadTypeMap = new Map([['buyer', 'Buyer'], ['supplier', 'Supplier']]);
+            const leadTypeMap = new Map([['supplier', 'Supplier']]);
             if (leadTypeField && Array.isArray(leadTypeField.values)) {
                 leadTypeField.values.forEach(v => {
                     const val = (v && v.value ? v.value : '').trim();
-                    if (val && !leadTypeMap.has(val.toLowerCase())) {
-                        leadTypeMap.set(val.toLowerCase(), val);
+                    const key = val.toLowerCase();
+                    if (val && !excludedLeadTypes.has(key) && !leadTypeMap.has(key)) {
+                        leadTypeMap.set(key, val);
                     }
                 });
             }
@@ -2338,8 +2345,9 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                 const rawVal = (r.Lead_Type__c || r.lead_type || '').trim();
                 rawVal.split(/[;,]+/).forEach(part => {
                     const val = part.trim();
-                    if (val && val.toLowerCase() !== 'none' && !leadTypeMap.has(val.toLowerCase())) {
-                        leadTypeMap.set(val.toLowerCase(), val);
+                    const key = val.toLowerCase();
+                    if (val && key !== 'none' && !excludedLeadTypes.has(key) && !leadTypeMap.has(key)) {
+                        leadTypeMap.set(key, val);
                     }
                 });
             });
@@ -2369,13 +2377,21 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
             }
         }
 
+        if (leadTypeField && Array.isArray(leadTypeField.values)) {
+            leadTypeField = Object.assign({}, leadTypeField, {
+                values: leadTypeField.values.filter(v => {
+                    const key = (v && v.value ? v.value : '').trim().toLowerCase();
+                    return key && !excludedLeadTypes.has(key);
+                })
+            });
+        }
+
         if (!leadTypeField || !leadTypeField.values || leadTypeField.values.length === 0) {
             leadTypeField = {
                 key: 'lead_type',
                 name: 'Lead_Type__c',
                 label: 'Lead Type',
                 values: [
-                    { label: 'Buyer', value: 'Buyer', active: true },
                     { label: 'Supplier', value: 'Supplier', active: true }
                 ]
             };

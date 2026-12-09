@@ -324,7 +324,7 @@ class SalesforceService
     public function getLocalPicklists(string $objectType = 'Lead', bool $forceRefresh = false): array
     {
         $normalizedType = strtolower($objectType) === 'contact' ? 'contact' : 'lead';
-        $cacheKey = "local_crm_{$normalizedType}_picklists_metadata_v4";
+        $cacheKey = "local_crm_{$normalizedType}_picklists_metadata_v5";
 
         if ($forceRefresh) {
             Cache::forget($cacheKey);
@@ -452,10 +452,10 @@ class SalesforceService
             'validFor' => null,
         ], $uniqueOwners);
 
-        // 5. Lead Types (Buyer / Seller plus any distinct local lead_type values)
+        // 5. Lead Types (Supplier plus any distinct local lead_type values, excluding Buyer/Seller/Test)
+        $excludedLeadTypes = ['buyer', 'seller', 'test'];
         $leadTypeMap = [
-            'buyer' => 'Buyer',
-            'seller' => 'Seller',
+            'supplier' => 'Supplier',
         ];
         $dbLeadTypes = $normalizedType === 'contact'
             ? $this->distinctColumnValues(SalesforceContact::class, 'salesforce_contacts', 'lead_type')
@@ -469,6 +469,9 @@ class SalesforceService
                     continue;
                 }
                 $key = strtolower($trimmed);
+                if (in_array($key, $excludedLeadTypes, true)) {
+                    continue;
+                }
                 if (!isset($leadTypeMap[$key])) {
                     $leadTypeMap[$key] = $trimmed;
                     $extraLeadTypes[] = $trimmed;
@@ -476,7 +479,7 @@ class SalesforceService
             }
         }
         natcasesort($extraLeadTypes);
-        $orderedLeadTypes = array_values(array_merge(['Buyer', 'Seller'], $extraLeadTypes));
+        $orderedLeadTypes = array_values(array_merge(['Supplier'], $extraLeadTypes));
         $leadTypeValues = array_map(fn ($lt) => [
             'label' => $lt,
             'value' => $lt,

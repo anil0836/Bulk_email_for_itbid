@@ -286,7 +286,8 @@ class CampaignApprovalService
 
         $previousStatus = $campaign->status;
         $now = Carbon::now();
-        $newStatus = $campaign->scheduled_at ? 'scheduled' : 'queued';
+        $isFutureSchedule = $campaign->scheduled_at && $campaign->scheduled_at->isFuture();
+        $newStatus = $isFutureSchedule ? 'scheduled' : 'queued';
         $newDeliveryStatus = $newStatus;
 
         $campaign->update([
@@ -297,10 +298,14 @@ class CampaignApprovalService
             'approval_at' => $now,
         ]);
 
-        // Update Recipient Logs
+        // Update Recipient Logs & Campaign Members
         RecipientLog::where('campaign_id', $campaign->id)
-            ->whereIn('delivery_status', ['pending_approval', 'pending_line_manager', 'pending_manager'])
+            ->whereIn('delivery_status', ['pending_approval', 'pending_line_manager', 'pending_manager', 'scheduled'])
             ->update(['delivery_status' => $newDeliveryStatus]);
+
+        \App\Models\CampaignMember::where('campaign_id', $campaign->id)
+            ->whereIn('status', ['pending_approval', 'pending_line_manager', 'pending_manager', 'scheduled'])
+            ->update(['status' => $newStatus]);
 
         // Record in Campaign Approval History
         CampaignApproval::create([

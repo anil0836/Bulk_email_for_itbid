@@ -48,12 +48,116 @@ class CampaignProcessingService
     }
 
     /**
+     * Determine whether a scheduled campaign's dispatch time has arrived.
+     */
+    public function isCampaignScheduleDue(Campaign $campaign): bool
+    {
+        if ($campaign->status !== 'scheduled') {
+            return false;
+        }
+
+        return $campaign->scheduled_at === null || !$campaign->scheduled_at->isFuture();
+    }
+
+    /**
+     * Promote due scheduled campaigns (and their scheduled recipient/member rows) to queued.
+     */
+    public function promoteDueScheduledCampaigns(?string $campaignId = null, ?string $campaignSubject = null): int
+    {
+        $now = Carbon::now();
+        $query = Campaign::where('status', 'scheduled')
+            ->where(function ($q) use ($now) {
+                $q->whereNull('scheduled_at')
+                  ->orWhere('scheduled_at', '<=', $now);
+            });
+
+        if ($campaignId !== null && trim($campaignId) !== '') {
+            $query->where('id', trim($campaignId));
+        }
+
+        if ($campaignSubject !== null && trim($campaignSubject) !== '') {
+            $query->where('subject', trim($campaignSubject));
+        }
+
+        $dueCampaigns = $query->orderBy('scheduled_at', 'asc')->get();
+        if ($dueCampaigns->isEmpty()) {
+            return 0;
+        }
+
+        $promoted = 0;
+
+        foreach ($dueCampaigns as $campaign) {
+            if (!$campaign->isFullyApproved()) {
+                continue;
+            }
+
+            $lock = Cache::lock($this->campaignLockKey($campaign->id), 15);
+            if (!$lock->get()) {
+                continue;
+            }
+
+            try {
+                $campaign->refresh();
+                if ($campaign->status !== 'scheduled' || !$this->isCampaignScheduleDue($campaign) || !$campaign->isFullyApproved()) {
+                    continue;
+                }
+
+                DB::transaction(function () use ($campaign): void {
+                    $campaign->update(['status' => 'queued']);
+
+                    RecipientLog::where('campaign_id', $campaign->id)
+                        ->where('delivery_status', 'scheduled')
+                        ->update(['delivery_status' => 'queued']);
+
+                    \App\Models\CampaignMember::where('campaign_id', $campaign->id)
+                        ->where('status', 'scheduled')
+                        ->update(['status' => 'queued']);
+                });
+
+                $promoted++;
+                Log::info("[CampaignProcessing] Promoted due scheduled campaign {$campaign->id} ('{$campaign->subject}') to queued.");
+            } finally {
+                $lock->release();
+            }
+        }
+
+        return $promoted;
+    }
+
+    /**
+     * Record scheduler heartbeat timestamp when CLI queue processor executes.
+     */
+    public function recordCronHeartbeat(): void
+    {
+        Cache::put('email_queue:last_cron_at', time(), now()->addDays(7));
+    }
+
+    /**
+     * Inspect whether the background CLI cron scheduler has checked in recently.
+     *
+     * @return array{last_cron_at: ?int, last_cron_iso: ?string, cron_active: bool}
+     */
+    public function getCronHealthStatus(): array
+    {
+        $lastCronAt = Cache::get('email_queue:last_cron_at');
+        $ts = is_numeric($lastCronAt) ? (int) $lastCronAt : null;
+        $isActive = $ts !== null && (time() - $ts) <= 180;
+
+        return [
+            'last_cron_at' => $ts,
+            'last_cron_iso' => $ts !== null ? Carbon::createFromTimestampUTC($ts)->toIso8601String() : null,
+            'cron_active' => $isActive,
+        ];
+    }
+
+    /**
      * Build the base query for eligible queued, approved, unsent recipients of a campaign.
      */
-    public function getEligibleQueuedQuery(string $campaignId, bool $readyForRetryOnly = true)
+    public function getEligibleQueuedQuery(string $campaignId, bool $readyForRetryOnly = true, bool $includeScheduled = false)
     {
+        $statuses = $includeScheduled ? ['queued', 'scheduled'] : ['queued'];
         $query = RecipientLog::where('campaign_id', $campaignId)
-            ->where('delivery_status', 'queued')
+            ->whereIn('delivery_status', $statuses)
             ->where('decision', 'approved')
             ->whereNull('sent_at');
 
@@ -69,11 +173,42 @@ class CampaignProcessingService
     }
 
     /**
-     * Count all remaining queued, approved, unsent recipients for a specific campaign.
+     * Count approved unsent recipients still waiting in scheduled status.
      */
-    public function countRemainingQueued(string $campaignId): int
+    public function countScheduledPending(string $campaignId): int
     {
-        return $this->getEligibleQueuedQuery($campaignId, readyForRetryOnly: false)->count();
+        return RecipientLog::where('campaign_id', $campaignId)
+            ->where('delivery_status', 'scheduled')
+            ->where('decision', 'approved')
+            ->whereNull('sent_at')
+            ->count();
+    }
+
+    /**
+     * Count all remaining queued, approved, unsent recipients for a specific campaign.
+     * When $includeDueScheduled is true, also counts scheduled recipients once their schedule time is due.
+     */
+    public function countRemainingQueued(string $campaignId, bool $includeDueScheduled = true): int
+    {
+        $queuedCount = $this->getEligibleQueuedQuery($campaignId, readyForRetryOnly: false, includeScheduled: false)->count();
+        if (!$includeDueScheduled) {
+            return $queuedCount;
+        }
+
+        $campaign = Campaign::find($campaignId);
+        if (!$campaign || !$campaign->isFullyApproved()) {
+            return $queuedCount;
+        }
+
+        if ($campaign->status === 'scheduled' && !$this->isCampaignScheduleDue($campaign)) {
+            return $queuedCount;
+        }
+
+        if (in_array($campaign->status, ['approved', 'queued', 'sending', 'scheduled'], true)) {
+            return $this->getEligibleQueuedQuery($campaignId, readyForRetryOnly: false, includeScheduled: true)->count();
+        }
+
+        return $queuedCount;
     }
 
     /**
@@ -104,6 +239,11 @@ class CampaignProcessingService
         $resolvedKey = $apiKey !== null ? $apiKey : (string) config('pabbly.api_key', '');
         $this->rateLimiter->clearState($resolvedKey);
 
+        $campaign = Campaign::find($campaignId);
+        if ($campaign && $campaign->status === 'scheduled' && $this->isCampaignScheduleDue($campaign) && $campaign->isFullyApproved()) {
+            $this->promoteDueScheduledCampaigns($campaignId);
+        }
+
         if (!$this->hasRetryColumns()) {
             return 0;
         }
@@ -114,6 +254,222 @@ class CampaignProcessingService
             ->whereNull('sent_at')
             ->whereNotNull('next_retry_at')
             ->update(['next_retry_at' => null]);
+    }
+
+    protected function campaignLockKey(string $campaignId): string
+    {
+        return "pabbly:campaign_lock:{$campaignId}";
+    }
+
+    protected function campaignProcessingMarkerKey(string $campaignId): string
+    {
+        return "pabbly:campaign_processing:{$campaignId}";
+    }
+
+    protected function campaignRunnerLeaseKey(string $campaignId): string
+    {
+        return "pabbly:campaign_runner_lease:{$campaignId}";
+    }
+
+    protected function campaignRunnerLeaseMutexKey(string $campaignId): string
+    {
+        return "pabbly:campaign_lease_lock:{$campaignId}";
+    }
+
+    protected function campaignPausedKey(string $campaignId): string
+    {
+        return "pabbly:campaign_paused:{$campaignId}";
+    }
+
+    /**
+     * Determine whether a campaign queue has been explicitly paused by an authorized user.
+     */
+    public function isCampaignPaused(string $campaignId): bool
+    {
+        $state = Cache::get($this->campaignPausedKey($campaignId));
+        return is_array($state) && !empty($state['paused']);
+    }
+
+    /**
+     * Mark a campaign queue as explicitly paused and clear any active UI runner lease.
+     */
+    public function pauseCampaignQueue(string $campaignId, ?int $userId = null, ?string $runnerId = null): void
+    {
+        Cache::put($this->campaignPausedKey($campaignId), [
+            'paused' => true,
+            'paused_at' => time(),
+            'paused_by' => $userId,
+        ], now()->addDays(30));
+
+        try {
+            $mutex = Cache::lock($this->campaignRunnerLeaseMutexKey($campaignId), 5);
+            $mutex->block(5, function () use ($campaignId) {
+                Cache::forget($this->campaignRunnerLeaseKey($campaignId));
+            });
+        } catch (Throwable) {
+            Cache::forget($this->campaignRunnerLeaseKey($campaignId));
+        }
+    }
+
+    /**
+     * Clear explicit pause state so an authorized user can resume queue execution.
+     */
+    public function resumeCampaignQueue(string $campaignId): void
+    {
+        Cache::forget($this->campaignPausedKey($campaignId));
+    }
+
+    /**
+     * Clear transient queue control flags when a campaign completes.
+     */
+    public function clearCampaignQueueControlState(string $campaignId): void
+    {
+        Cache::forget($this->campaignPausedKey($campaignId));
+        Cache::forget($this->campaignRunnerLeaseKey($campaignId));
+    }
+
+    /**
+     * Check whether a server worker is currently inside active dispatch processing for this campaign.
+     */
+    public function isCampaignProcessing(string $campaignId): bool
+    {
+        $marker = Cache::get($this->campaignProcessingMarkerKey($campaignId));
+        if (!is_array($marker)) {
+            return false;
+        }
+
+        return ((int) ($marker['expires_at'] ?? 0)) > time();
+    }
+
+    /**
+     * Return the active runner session lease metadata if present and unexpired.
+     */
+    public function getActiveRunnerLease(string $campaignId): ?array
+    {
+        $lease = Cache::get($this->campaignRunnerLeaseKey($campaignId));
+        if (!is_array($lease)) {
+            return null;
+        }
+
+        if (((int) ($lease['expires_at'] ?? 0)) <= time()) {
+            return null;
+        }
+
+        return $lease;
+    }
+
+    /**
+     * Atomically claim or verify exclusive runner ownership for a campaign batch.
+     */
+    public function claimRunnerLease(string $campaignId, string $runnerId, int $userId, int $ttlSeconds = 60): bool
+    {
+        try {
+            $mutex = Cache::lock($this->campaignRunnerLeaseMutexKey($campaignId), 5);
+            return (bool) $mutex->block(5, function () use ($campaignId, $runnerId, $userId, $ttlSeconds) {
+                if ($this->isCampaignProcessing($campaignId)) {
+                    return false;
+                }
+
+                $existing = $this->getActiveRunnerLease($campaignId);
+                if ($existing !== null) {
+                    if ($runnerId === '' || ($existing['runner_id'] ?? '') !== $runnerId) {
+                        return false;
+                    }
+                }
+
+                if ($runnerId !== '') {
+                    $ttl = max(15, $ttlSeconds);
+                    Cache::put($this->campaignRunnerLeaseKey($campaignId), [
+                        'runner_id' => $runnerId,
+                        'user_id' => $userId,
+                        'expires_at' => time() + $ttl,
+                    ], $ttl);
+                }
+
+                return true;
+            });
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Extend an existing runner lease only if still owned by the same runner and not paused.
+     */
+    public function refreshRunnerLease(string $campaignId, string $runnerId, int $userId, int $ttlSeconds): void
+    {
+        if ($runnerId === '' || $this->isCampaignPaused($campaignId)) {
+            return;
+        }
+
+        try {
+            $mutex = Cache::lock($this->campaignRunnerLeaseMutexKey($campaignId), 5);
+            $mutex->block(5, function () use ($campaignId, $runnerId, $userId, $ttlSeconds) {
+                if ($this->isCampaignPaused($campaignId)) {
+                    Cache::forget($this->campaignRunnerLeaseKey($campaignId));
+                    return;
+                }
+
+                $existing = $this->getActiveRunnerLease($campaignId);
+                if ($existing !== null && ($existing['runner_id'] ?? '') !== $runnerId) {
+                    return;
+                }
+
+                $ttl = max(15, $ttlSeconds);
+                Cache::put($this->campaignRunnerLeaseKey($campaignId), [
+                    'runner_id' => $runnerId,
+                    'user_id' => $userId,
+                    'expires_at' => time() + $ttl,
+                ], $ttl);
+            });
+        } catch (Throwable) {
+            // Non-fatal; lease naturally expires if not refreshed
+        }
+    }
+
+    /**
+     * Release the runner lease if owned by the specified runner ID.
+     */
+    public function releaseRunnerLease(string $campaignId, string $runnerId): bool
+    {
+        if ($runnerId === '') {
+            return false;
+        }
+
+        try {
+            $mutex = Cache::lock($this->campaignRunnerLeaseMutexKey($campaignId), 5);
+            return (bool) $mutex->block(5, function () use ($campaignId, $runnerId) {
+                $existing = $this->getActiveRunnerLease($campaignId);
+                if ($existing !== null && ($existing['runner_id'] ?? '') === $runnerId) {
+                    Cache::forget($this->campaignRunnerLeaseKey($campaignId));
+                    return true;
+                }
+                return false;
+            });
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Inspect current queue runner state for a campaign.
+     *
+     * @return array{active: bool, processing: bool, lease_active: bool, runner_id: ?string, paused: bool}
+     */
+    public function getQueueRunnerState(string $campaignId): array
+    {
+        $processing = $this->isCampaignProcessing($campaignId);
+        $lease = $this->getActiveRunnerLease($campaignId);
+        $leaseActive = $lease !== null;
+        $paused = $this->isCampaignPaused($campaignId);
+
+        return [
+            'active' => $processing || $leaseActive,
+            'processing' => $processing,
+            'lease_active' => $leaseActive,
+            'runner_id' => $lease['runner_id'] ?? null,
+            'paused' => $paused,
+        ];
     }
 
     /**
@@ -144,13 +500,23 @@ class CampaignProcessingService
         ?string $campaignId = null,
         ?string $campaignSubject = null,
         bool $useUniqueCampaignName = false,
-        ?callable $onRecipientProcessed = null
+        ?callable $onRecipientProcessed = null,
+        bool &$lockedByAnotherWorker = false
     ): int {
         $startTime = microtime(true);
         $now = Carbon::now();
         $processedCount = 0;
+        $lockedByAnotherWorker = false;
 
         $pabblyApiKey = (string) config('pabbly.api_key', '');
+
+        $targetCampaignId = $campaignId !== null ? trim($campaignId) : null;
+        $targetSubject = $campaignSubject !== null ? trim($campaignSubject) : null;
+        $isTargeted = ($targetCampaignId !== null && $targetCampaignId !== '')
+            || ($targetSubject !== null && $targetSubject !== '');
+
+        // Promote any due scheduled campaigns to 'queued' before rate-limit check so status stays accurate
+        $this->promoteDueScheduledCampaigns($targetCampaignId, $targetSubject);
 
         // Global Rate-Limit Cooldown Check: avoid hammering provider if active cooldown
         if ($this->rateLimiter->isInCooldown($pabblyApiKey)) {
@@ -158,11 +524,6 @@ class CampaignProcessingService
             Log::info("[CampaignProcessing] Global Pabbly rate-limit cooldown active ({$rem}s remaining). Skipping queue run.");
             return 0;
         }
-
-        $targetCampaignId = $campaignId !== null ? trim($campaignId) : null;
-        $targetSubject = $campaignSubject !== null ? trim($campaignSubject) : null;
-        $isTargeted = ($targetCampaignId !== null && $targetCampaignId !== '')
-            || ($targetSubject !== null && $targetSubject !== '');
 
         // Find campaigns in 'queued', 'sending', or 'scheduled' (whose time has arrived),
         // or approved/completed when explicitly targeting a campaign with remaining queued rows.
@@ -181,7 +542,10 @@ class CampaignProcessingService
                 $query->whereIn('status', $statuses)
                       ->orWhere(function ($q) use ($now) {
                           $q->where('status', 'scheduled')
-                            ->where('scheduled_at', '<=', $now);
+                            ->where(function ($sq) use ($now) {
+                                $sq->whereNull('scheduled_at')
+                                   ->orWhere('scheduled_at', '<=', $now);
+                            });
                       });
             })
             ->orderBy('created_at', 'asc')
@@ -207,50 +571,97 @@ class CampaignProcessingService
                 continue;
             }
 
-            $campaignId = $campaign->id;
-            $appUsername = $campaign->user ? $campaign->user->username : 'admin';
-
-            // Transition status to 'sending' if 'approved', 'queued', or 'scheduled'
-            if (in_array($campaign->status, ['approved', 'queued', 'scheduled'], true)) {
-                $campaign->update(['status' => 'sending']);
-                RecipientLog::where('campaign_id', $campaignId)
-                    ->where('delivery_status', 'scheduled')
-                    ->update(['delivery_status' => 'queued']);
+            $currentCampaignId = $campaign->id;
+            if ($this->isCampaignPaused($currentCampaignId)) {
+                Log::info("[CampaignProcessing] Campaign {$currentCampaignId} queue is manually paused. Skipping.");
+                continue;
             }
 
-            // Find all queued approved unsent recipients eligible for dispatch (not in retry delay)
-            $recipients = $this->getEligibleQueuedQuery($campaignId, readyForRetryOnly: true)
-                ->orderBy('created_at', 'asc')
-                ->orderBy('id', 'asc')
-                ->get();
-
-            if ($recipients->isEmpty()) {
-                $waitingRetry = $this->getEarliestRetryTimestamp($campaignId) !== null;
-
-                if (!$waitingRetry) {
-                    // No more queued recipients and none waiting for retry, mark completed
-                    $campaign->update(['status' => 'completed']);
+            $lockTtl = $maxExecutionSeconds !== null
+                ? max(120, $maxExecutionSeconds + 60)
+                : 3600;
+            $campaignLock = Cache::lock($this->campaignLockKey($currentCampaignId), $lockTtl);
+            if (!$campaignLock->get()) {
+                Log::info("[CampaignProcessing] Campaign {$currentCampaignId} is currently locked by another worker. Skipping.");
+                if ($isTargeted) {
+                    $lockedByAnotherWorker = true;
                 }
                 continue;
             }
 
-            $fromEmail = $campaign->from_address ?: config('pabbly.from_email', 'contact@mailer-b2bexportsllc.com');
-            if ($fromEmail === 'rma@proitbuyer.com' || str_ends_with($fromEmail, '@proitbuyer.com')) {
-                $fromEmail = config('pabbly.from_email', 'contact@mailer-b2bexportsllc.com');
-            }
-            $fromName = config('pabbly.from_name', 'anil patel');
-            $deliveryServerId = config('pabbly.delivery_server_id', 'send-with-us');
+            try {
+                Cache::put($this->campaignProcessingMarkerKey($currentCampaignId), [
+                    'started_at' => time(),
+                    'expires_at' => time() + $lockTtl,
+                ], $lockTtl);
+                $lastLockRefresh = microtime(true);
 
-            $campaignHaltedDueToCooldown = false;
+                $campaignId = $currentCampaignId;
+                $appUsername = $campaign->user ? $campaign->user->username : 'admin';
 
-            foreach ($recipients as $recipient) {
-                // Check execution limits
-                if ($maxEmails !== null && $processedCount >= $maxEmails) {
-                    break 2;
+                // Transition status to 'sending' if 'approved', 'queued', or 'scheduled'
+                if (in_array($campaign->status, ['approved', 'queued', 'scheduled'], true)) {
+                    $campaign->update(['status' => 'sending']);
                 }
-                if ($maxExecutionSeconds !== null && (microtime(true) - $startTime) >= $maxExecutionSeconds) {
-                    break 2;
+                if (in_array($campaign->status, ['approved', 'queued', 'sending', 'scheduled'], true)) {
+                    RecipientLog::where('campaign_id', $campaignId)
+                        ->where('delivery_status', 'scheduled')
+                        ->update(['delivery_status' => 'queued']);
+                    \App\Models\CampaignMember::where('campaign_id', $campaignId)
+                        ->where('status', 'scheduled')
+                        ->update(['status' => 'queued']);
                 }
+
+                // Find all queued approved unsent recipients eligible for dispatch (not in retry delay)
+                $recipients = $this->getEligibleQueuedQuery($campaignId, readyForRetryOnly: true)
+                    ->orderBy('created_at', 'asc')
+                    ->orderBy('id', 'asc')
+                    ->get();
+
+                if ($recipients->isEmpty()) {
+                    $waitingRetry = $this->getEarliestRetryTimestamp($campaignId) !== null;
+
+                    if (!$waitingRetry) {
+                        // No more queued recipients and none waiting for retry, mark completed
+                        $campaign->update(['status' => 'completed']);
+                        $this->clearCampaignQueueControlState($campaignId);
+                    }
+                    continue;
+                }
+
+                $fromEmail = $campaign->from_address ?: config('pabbly.from_email', 'contact@mailer-b2bexportsllc.com');
+                if ($fromEmail === 'rma@proitbuyer.com' || str_ends_with($fromEmail, '@proitbuyer.com')) {
+                    $fromEmail = config('pabbly.from_email', 'contact@mailer-b2bexportsllc.com');
+                }
+                $fromName = config('pabbly.from_name', 'anil patel');
+                $deliveryServerId = config('pabbly.delivery_server_id', 'send-with-us');
+
+                $campaignHaltedDueToCooldown = false;
+                $campaignHaltedDueToPause = false;
+
+                foreach ($recipients as $recipient) {
+                    // Check execution limits
+                    if ($maxEmails !== null && $processedCount >= $maxEmails) {
+                        break 2;
+                    }
+                    if ($maxExecutionSeconds !== null && (microtime(true) - $startTime) >= $maxExecutionSeconds) {
+                        break 2;
+                    }
+
+                    if ($this->isCampaignPaused($campaignId)) {
+                        Log::info("[CampaignProcessing] Campaign {$campaignId} was paused mid-batch. Halting cleanly.");
+                        $campaignHaltedDueToPause = true;
+                        break;
+                    }
+
+                    if ((microtime(true) - $lastLockRefresh) >= 30) {
+                        $campaignLock->refresh($lockTtl);
+                        Cache::put($this->campaignProcessingMarkerKey($campaignId), [
+                            'started_at' => time(),
+                            'expires_at' => time() + $lockTtl,
+                        ], $lockTtl);
+                        $lastLockRefresh = microtime(true);
+                    }
 
                 // Check Pabbly cooldown before each recipient
                 if ($this->rateLimiter->isInCooldown($pabblyApiKey)) {
@@ -521,13 +932,18 @@ class CampaignProcessingService
                 }
             }
 
-            // Check if all queued recipients for this campaign have finished (unless paused due to rate-limit cooldown)
-            if (!$campaignHaltedDueToCooldown) {
-                $remaining = $this->countRemainingQueued($campaignId);
+                // Check if all queued recipients for this campaign have finished (unless paused due to cooldown or manual pause)
+                if (!$campaignHaltedDueToCooldown && !$campaignHaltedDueToPause) {
+                    $remaining = $this->countRemainingQueued($campaignId);
 
-                if ($remaining === 0) {
-                    $campaign->update(['status' => 'completed']);
+                    if ($remaining === 0) {
+                        $campaign->update(['status' => 'completed']);
+                        $this->clearCampaignQueueControlState($campaignId);
+                    }
                 }
+            } finally {
+                Cache::forget($this->campaignProcessingMarkerKey($currentCampaignId));
+                $campaignLock->release();
             }
         }
 

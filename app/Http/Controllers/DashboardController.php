@@ -43,6 +43,8 @@ class DashboardController extends Controller
             return response()->json(['error' => 'Unauthorized. View Dashboard permission required.'], 403);
         }
 
+        app(\App\Services\CampaignProcessingService::class)->promoteDueScheduledCampaigns();
+
         $userId = $user->id;
         $role = $user->isAdminRole() ? 'admin' : $user->effectiveRoleSlug();
 

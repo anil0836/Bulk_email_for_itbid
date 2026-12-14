@@ -501,6 +501,24 @@
     let isBatchRunnerActive = false;
     let stopBatchRunnerRequested = false;
     let sessionBatchDispatched = 0;
+    let autoStartPending = true;
+    let autoStartHaltedDueToError = false;
+    let pauseRequestInFlight = false;
+    let unloadGracePolls = 0;
+    let serverQueueRunnerState = {};
+    let activeSleepCancel = null;
+    let serverCronStatus = {};
+    const runnerSessionKey = `campaign_runner_id:${campaignId}`;
+    let previousTabRunnerId = null;
+    try {
+        previousTabRunnerId = sessionStorage.getItem(runnerSessionKey);
+    } catch (e) {}
+    const currentRunnerId = (window.crypto && typeof window.crypto.randomUUID === 'function')
+        ? window.crypto.randomUUID()
+        : (`runner_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
+    try {
+        sessionStorage.setItem(runnerSessionKey, currentRunnerId);
+    } catch (e) {}
     const canProcessQueued = @json(
         (auth()->user()?->can('bulk-mail.send') ?? false)
         || (auth()->user()?->can('campaign.create') ?? false)
@@ -516,7 +534,7 @@
     function initSidebar() {
         if (!currentSidebarFilter) {
             const cur = allCampaignsList.find(c => c.id === campaignId);
-            if (cur && cur.status === 'pending_approval') {
+            if (cur && ['pending_approval', 'pending_line_manager', 'pending_manager'].includes(cur.status)) {
                 currentSidebarFilter = 'pending';
             } else {
                 currentSidebarFilter = 'approved';
@@ -845,7 +863,7 @@
         }
     }
 
-    function syncRecipientSelector(logs) {
+    function syncRecipientSelector(logs, preferredLogId = null) {
         const select = document.getElementById('preview-recipient-select');
         if (!select) return;
 
@@ -856,7 +874,9 @@
         }
 
         select.disabled = false;
-        const currentVal = selectedRecipientLogId !== null ? String(selectedRecipientLogId) : select.value;
+        const currentVal = selectedRecipientLogId !== null
+            ? String(selectedRecipientLogId)
+            : (preferredLogId !== null ? String(preferredLogId) : select.value);
         let optionsHtml = '';
         let matched = false;
 
@@ -872,8 +892,9 @@
         select.innerHTML = optionsHtml;
 
         if (!matched && logs.length > 0) {
-            selectedRecipientLogId = logs[0].id;
-            select.value = logs[0].id;
+            const firstApproved = logs.find(l => l.decision === 'approved') || logs[0];
+            selectedRecipientLogId = firstApproved.id;
+            select.value = firstApproved.id;
         }
     }
 
@@ -923,8 +944,9 @@
                 const c = data.campaign;
                 const logs = data.recipient_logs;
                 currentCampaignLogs = logs || [];
+                serverCronStatus = data.cron_status || {};
 
-                syncRecipientSelector(logs);
+                syncRecipientSelector(logs, data.rendered_preview ? data.rendered_preview.recipient_log_id : null);
 
                 if (data.rendered_preview) {
                     renderDeliveredEmailPreview(data.rendered_preview);
@@ -950,11 +972,14 @@
                 }
 
                 document.getElementById('camp-subject').innerText = c.subject;
-                const dateStr = new Date(c.created_at).toLocaleString();
+                const createdDate = parseServerDate(c.created_at_iso || c.created_at);
+                const dateStr = createdDate ? createdDate.toLocaleString() : (c.created_at || 'N/A');
+                const scheduledDate = parseServerDate(c.scheduled_at_iso || c.scheduled_at);
+                const schedMeta = scheduledDate ? ` • Scheduled: ${scheduledDate.toLocaleString()}` : '';
                 const teamName = c.team || 'Unassigned';
                 const managerName = c.manager_sf_name || c.manager_local_username || 'None';
                 const replyTo = c.reply_to || (c.creator_email || (c.user && c.user.email ? c.user.email : 'support@b2bexportsllc.com'));
-                document.getElementById('camp-meta').innerText = `From: ${c.from_address} • Reply-To: ${replyTo} • Domain: ${c.sending_domain} • Team: ${teamName} • Manager: ${managerName} • Created: ${dateStr}`;
+                document.getElementById('camp-meta').innerText = `From: ${c.from_address} • Reply-To: ${replyTo} • Domain: ${c.sending_domain} • Team: ${teamName} • Manager: ${managerName} • Created: ${dateStr}${schedMeta}`;
 
                 const campBodyEl = document.getElementById('camp-body-content');
                 if (campBodyEl) {
@@ -1116,6 +1141,30 @@
                             <span class="text-rose-900" style="font-size: 0.8125rem;"><strong>Rejected Campaign:</strong> Rejected by <strong>${escapeHtml(rejecter)}</strong>.${remarkText}</span>
                         </div>
                     `;
+                } else if (c.status === 'scheduled') {
+                    const schedDt = parseServerDate(c.scheduled_at_iso || c.scheduled_at);
+                    const schedLabel = schedDt ? schedDt.toLocaleString() : 'Scheduled time';
+                    const utcLabel = schedDt ? schedDt.toLocaleString('en-US', { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' }) + ' UTC' : '';
+                    const isDueNow = !schedDt || schedDt.getTime() <= Date.now();
+                    const countdownText = (!isDueNow && schedDt) ? ` (starts in ${formatCountdown(schedDt.getTime() - Date.now())})` : '';
+                    const approverLine = c.approved_by
+                        ? ` Approved by <strong>${escapeHtml(c.approver_name || c.approver_username || 'System')}</strong>.`
+                        : '';
+                    if (isDueNow) {
+                        alertContainer.innerHTML = `
+                            <div class="p-3 rounded-3 bg-info-subtle border border-info-subtle d-flex align-items-center gap-2">
+                                <i class="bi bi-hourglass-split text-indigo-700"></i>
+                                <span class="text-zinc-900" style="font-size: 0.8125rem;"><strong>Scheduled Dispatch Due:</strong> Scheduled time (${escapeHtml(schedLabel)}${utcLabel ? ' / ' + escapeHtml(utcLabel) : ''}) has arrived. Queuing recipients for dispatch...${approverLine}</span>
+                            </div>
+                        `;
+                    } else {
+                        alertContainer.innerHTML = `
+                            <div class="p-3 rounded-3 bg-info-subtle border border-info-subtle d-flex align-items-center gap-2">
+                                <i class="bi bi-calendar-check text-indigo-700"></i>
+                                <span class="text-zinc-900" style="font-size: 0.8125rem;"><strong>Scheduled for Dispatch:</strong> Queued for <strong>${escapeHtml(schedLabel)}</strong>${utcLabel ? ` (${escapeHtml(utcLabel)})` : ''}${escapeHtml(countdownText)}.${approverLine}</span>
+                            </div>
+                        `;
+                    }
                 } else if (c.approved_by || ['queued', 'sending', 'completed'].includes(c.status)) {
                     const approver = c.approver_name || c.approver_username || 'System';
                     const remarkText = c.approval_remark ? `<br><span class="text-zinc-600">Remark: ${escapeHtml(c.approval_remark)}</span>` : '';
@@ -1178,6 +1227,12 @@
 
                 renderLogs(logs);
                 formatAuditPayload(c, logs);
+                serverQueueRunnerState = data.queue_runner || {};
+                if (isBatchRunnerActive && serverQueueRunnerState.paused && !stopBatchRunnerRequested) {
+                    stopBatchRunnerRequested = true;
+                    cancelRunnerSleep();
+                }
+                maybeAutoStartQueueRunner(c, logs, serverQueueRunnerState);
                 updateQueuedRunnerButton(c, logs);
             })
             .catch(err => {
@@ -1397,6 +1452,7 @@
             "total_blocked": campaign.total_blocked,
             "validation_version": "v1.2-compliance-rules",
             "salesforce_validation_timestamp": campaign.created_at,
+            "scheduled_at": campaign.scheduled_at_iso || campaign.scheduled_at || null,
             "status": campaign.status,
             "recipients_audit_summary": logs.map(l => ({
                 "salesforce_record_id": l.salesforce_record_id,
@@ -1423,15 +1479,218 @@
         return new Promise(resolve => setTimeout(resolve, ms));
     }
 
+    function cancelRunnerSleep() {
+        if (typeof activeSleepCancel === 'function') {
+            const cancel = activeSleepCancel;
+            activeSleepCancel = null;
+            cancel();
+        }
+    }
+
+    function sleepInterruptibleMs(ms) {
+        if (stopBatchRunnerRequested || ms <= 0) {
+            return Promise.resolve();
+        }
+        return new Promise(resolve => {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                if (activeSleepCancel === finish) {
+                    activeSleepCancel = null;
+                }
+                resolve();
+            };
+            const timer = setTimeout(finish, ms);
+            activeSleepCancel = finish;
+        });
+    }
+
+    function parseServerDate(dateStr) {
+        if (!dateStr) return null;
+        const raw = String(dateStr).trim();
+        if (!raw) return null;
+        if (/(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+            const d = new Date(raw);
+            return isNaN(d.getTime()) ? null : d;
+        }
+        const normalized = raw.includes('T') ? `${raw}Z` : `${raw.replace(' ', 'T')}Z`;
+        const d = new Date(normalized);
+        if (!isNaN(d.getTime())) return d;
+        const fallback = new Date(raw);
+        return isNaN(fallback.getTime()) ? null : fallback;
+    }
+
+    function formatCountdown(ms) {
+        if (ms <= 0) return 'now';
+        const totalSec = Math.ceil(ms / 1000);
+        const hrs = Math.floor(totalSec / 3600);
+        const mins = Math.floor((totalSec % 3600) / 60);
+        const secs = totalSec % 60;
+        const parts = [];
+        if (hrs > 0) parts.push(`${hrs}h`);
+        if (mins > 0 || hrs > 0) parts.push(`${mins}m`);
+        parts.push(`${secs}s`);
+        return parts.join(' ');
+    }
+
+    function countReadyQueuedRecipients(logs) {
+        return Array.isArray(logs)
+            ? logs.filter(l => l.decision === 'approved' && l.delivery_status === 'queued' && !l.sent_at).length
+            : 0;
+    }
+
+    function countScheduledRecipients(logs) {
+        return Array.isArray(logs)
+            ? logs.filter(l => l.decision === 'approved' && l.delivery_status === 'scheduled' && !l.sent_at).length
+            : 0;
+    }
+
+    function countQueuedRecipients(logs) {
+        return countReadyQueuedRecipients(logs) + countScheduledRecipients(logs);
+    }
+
+    function isCampaignScheduleDue(campaign) {
+        if (!campaign || campaign.status !== 'scheduled') return false;
+        const schedDate = parseServerDate(campaign.scheduled_at_iso || campaign.scheduled_at);
+        if (!schedDate) return true;
+        return schedDate.getTime() <= Date.now();
+    }
+
+    function setQueueRunnerStatus(alertClass, text) {
+        const statusEl = document.getElementById('queued-runner-status');
+        if (!statusEl) return;
+        statusEl.className = `${alertClass} py-2 px-3 mt-3 mb-0`;
+        statusEl.innerText = text;
+    }
+
+    function clearQueueRunnerStatus() {
+        const statusEl = document.getElementById('queued-runner-status');
+        if (!statusEl) return;
+        statusEl.className = 'alert alert-info py-2 px-3 mt-3 mb-0 d-none';
+        statusEl.innerText = '';
+    }
+
+    function releaseRunnerLeaseBestEffort() {
+        if (!campaignId || !currentRunnerId) return;
+        fetch(`/api/campaign/${campaignId}/queue-runner/release`, {
+            method: 'POST',
+            keepalive: true,
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ runner_id: currentRunnerId })
+        }).catch(() => {});
+    }
+
+    function maybeAutoStartQueueRunner(campaign, logs, queueRunner) {
+        if (!campaign) return;
+
+        const queuedCount = countQueuedRecipients(logs);
+        const runnerState = queueRunner || {};
+        const isScheduled = campaign.status === 'scheduled';
+        const scheduleDue = isScheduled && isCampaignScheduleDue(campaign);
+
+        // Show visible queue status for waiting scheduled campaigns and keep polling for due time
+        if (isScheduled && !scheduleDue) {
+            const schedDate = parseServerDate(campaign.scheduled_at_iso || campaign.scheduled_at);
+            const msRemaining = schedDate ? Math.max(0, schedDate.getTime() - Date.now()) : 0;
+            const schedStr = schedDate ? schedDate.toLocaleString() : 'scheduled time';
+            const cronHint = (serverCronStatus && serverCronStatus.cron_active === false)
+                ? ' Keep this page open or run server cron for automatic dispatch at the scheduled time.'
+                : ' Waiting for scheduled dispatch time...';
+            setQueueRunnerStatus(
+                'alert alert-info',
+                `Scheduled Queue Status: ${queuedCount} recipient(s) queued for dispatch at ${schedStr} (starts in ${formatCountdown(msRemaining)}).${cronHint}`
+            );
+            return;
+        }
+
+        if (runnerState.paused) {
+            autoStartPending = false;
+            if (queuedCount > 0 && (['approved', 'queued', 'sending'].includes(campaign.status) || scheduleDue)) {
+                setQueueRunnerStatus(
+                    'alert alert-warning',
+                    `Queue runner paused (${queuedCount} queued remaining). Click "Run Queued Emails" to resume.`
+                );
+            }
+            return;
+        }
+
+        if (!isBatchRunnerActive && queuedCount > 0 && (['approved', 'queued', 'sending'].includes(campaign.status) || scheduleDue)) {
+            if (!canProcessQueued) {
+                setQueueRunnerStatus(
+                    'alert alert-info',
+                    `Queue Status: ${queuedCount} recipient(s) queued for dispatch.`
+                );
+            } else if (!runnerState.active && autoStartHaltedDueToError) {
+                setQueueRunnerStatus(
+                    'alert alert-warning',
+                    `Queue Status: ${queuedCount} recipient(s) queued. Click "Run Queued Emails" to resume dispatch.`
+                );
+            }
+        } else if (!isBatchRunnerActive && queuedCount === 0 && ['completed', 'rejected'].includes(campaign.status)) {
+            clearQueueRunnerStatus();
+        }
+
+        if (!autoStartPending || autoStartHaltedDueToError || isBatchRunnerActive || stopBatchRunnerRequested) {
+            return;
+        }
+
+        if (!canProcessQueued) {
+            autoStartPending = false;
+            return;
+        }
+
+        if (!['approved', 'queued', 'sending'].includes(campaign.status) && !scheduleDue) {
+            autoStartPending = false;
+            return;
+        }
+
+        if (queuedCount === 0) {
+            autoStartPending = false;
+            return;
+        }
+
+        if (runnerState.active) {
+            const ownedByPreviousSelf = Boolean(
+                previousTabRunnerId
+                && runnerState.runner_id
+                && runnerState.runner_id === previousTabRunnerId
+                && unloadGracePolls < 2
+            );
+            if (!runnerState.lease_active || ownedByPreviousSelf) {
+                if (ownedByPreviousSelf) {
+                    unloadGracePolls += 1;
+                }
+                setQueueRunnerStatus(
+                    'alert alert-info',
+                    `Queue runner batch in progress (${queuedCount} queued remaining). Waiting to resume...`
+                );
+                return;
+            }
+
+            autoStartPending = false;
+            setQueueRunnerStatus(
+                'alert alert-info',
+                `Queue runner is already active in another session (${queuedCount} queued remaining)...`
+            );
+            return;
+        }
+
+        autoStartPending = false;
+        toggleQueuedBatchRunner({ auto: true });
+    }
+
     function updateQueuedRunnerButton(campaign, logs) {
         const btn = document.getElementById('btn-process-queued');
         const label = document.getElementById('btn-process-queued-label');
         if (!btn || !label) return;
 
-        const queuedCount = Array.isArray(logs)
-            ? logs.filter(l => l.decision === 'approved' && l.delivery_status === 'queued' && !l.sent_at).length
-            : 0;
-        const canRunStatus = ['approved', 'queued', 'sending', 'completed'].includes(campaign.status);
+        const queuedCount = countQueuedRecipients(logs);
+        const isScheduled = campaign.status === 'scheduled';
+        const scheduleDue = isScheduled && isCampaignScheduleDue(campaign);
+        const canRunStatus = ['approved', 'queued', 'sending', 'completed'].includes(campaign.status) || isScheduled;
+        const runnerActiveAnywhere = isBatchRunnerActive || Boolean(serverQueueRunnerState && serverQueueRunnerState.active);
 
         if (!canProcessQueued || !canRunStatus || queuedCount === 0) {
             if (!isBatchRunnerActive) {
@@ -1441,46 +1700,113 @@
         }
 
         btn.classList.remove('d-none');
-        if (isBatchRunnerActive) {
+        if (isScheduled && !scheduleDue) {
+            btn.disabled = true;
+            btn.className = 'btn btn-outline-secondary btn-sm';
+            label.innerText = `Scheduled (${queuedCount} queued)`;
+            btn.title = 'Campaign will automatically begin dispatching once the scheduled time arrives.';
+            return;
+        }
+
+        btn.disabled = false;
+        btn.title = 'Process remaining queued emails for this campaign with unique Pabbly campaign names';
+        if (runnerActiveAnywhere) {
             btn.className = 'btn btn-warning btn-sm';
-            label.innerText = stopBatchRunnerRequested ? 'Stopping...' : `Pause Queue Runner (${queuedCount} left)`;
+            label.innerText = (stopBatchRunnerRequested || pauseRequestInFlight)
+                ? 'Stopping...'
+                : `Pause Queue Runner (${queuedCount} left)`;
         } else {
             btn.className = 'btn btn-primary btn-sm';
             label.innerText = `Run Queued Emails (${queuedCount})`;
         }
     }
 
-    async function toggleQueuedBatchRunner() {
-        const statusEl = document.getElementById('queued-runner-status');
-        if (isBatchRunnerActive) {
-            stopBatchRunnerRequested = true;
-            if (statusEl) {
-                statusEl.classList.remove('d-none');
-                statusEl.innerText = 'Pausing after current batch finishes...';
+    async function requestPauseQueueRunner() {
+        stopBatchRunnerRequested = true;
+        autoStartPending = false;
+        pauseRequestInFlight = true;
+        cancelRunnerSleep();
+
+        const label = document.getElementById('btn-process-queued-label');
+        if (label) {
+            label.innerText = 'Stopping...';
+        }
+        setQueueRunnerStatus(
+            'alert alert-warning',
+            isBatchRunnerActive ? 'Pausing after current batch finishes...' : 'Pausing queue runner...'
+        );
+
+        try {
+            const res = await fetch(`/api/campaign/${campaignId}/queue-runner/pause`, {
+                method: 'POST',
+                keepalive: true,
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({ runner_id: currentRunnerId })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.queue_runner) {
+                serverQueueRunnerState = data.queue_runner;
             }
-            return;
+        } catch (err) {
+            console.error('Error pausing queue runner:', err);
+        } finally {
+            pauseRequestInFlight = false;
+            if (!isBatchRunnerActive) {
+                fetchCampaignDetails();
+            }
+        }
+    }
+
+    async function toggleQueuedBatchRunner(options = {}) {
+        const isAutoStart = Boolean(options && options.auto);
+
+        if (isBatchRunnerActive || (serverQueueRunnerState && serverQueueRunnerState.active)) {
+            if (isAutoStart) {
+                return;
+            }
+            return requestPauseQueueRunner();
         }
 
+        if (!isAutoStart) {
+            autoStartHaltedDueToError = false;
+        }
+        autoStartPending = false;
         isBatchRunnerActive = true;
         stopBatchRunnerRequested = false;
         sessionBatchDispatched = 0;
 
         const btn = document.getElementById('btn-process-queued');
         const label = document.getElementById('btn-process-queued-label');
-        if (btn) btn.className = 'btn btn-warning btn-sm';
-        if (label) label.innerText = 'Pause Queue Runner';
-        if (statusEl) {
-            statusEl.className = 'alert alert-info py-2 px-3 mt-3 mb-0';
-            statusEl.innerText = 'Starting targeted dispatch with unique Pabbly campaign names for this campaign...';
+        const initialQueued = countQueuedRecipients(currentCampaignLogs);
+        if (btn) {
+            btn.classList.remove('d-none');
+            btn.className = 'btn btn-warning btn-sm';
         }
+        if (label) {
+            label.innerText = initialQueued > 0 ? `Pause Queue Runner (${initialQueued} left)` : 'Pause Queue Runner';
+        }
+        setQueueRunnerStatus(
+            'alert alert-info',
+            'Starting targeted dispatch with unique Pabbly campaign names for this campaign...'
+        );
+
+        let releasedOnServer = false;
+        let haltedByDuplicate = false;
 
         try {
             let isFirstBatch = true;
             while (!stopBatchRunnerRequested) {
+                const triggerMode = isFirstBatch ? (isAutoStart ? 'auto' : 'manual') : 'continue';
                 const res = await fetch(`/api/campaign/${campaignId}/process-queued`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                    body: JSON.stringify({ batch_size: 3, force: isFirstBatch })
+                    body: JSON.stringify({
+                        batch_size: 3,
+                        force: isFirstBatch && !isAutoStart,
+                        resume: isFirstBatch && !isAutoStart,
+                        trigger: triggerMode,
+                        runner_id: currentRunnerId
+                    })
                 });
                 isFirstBatch = false;
                 const data = await res.json().catch(() => ({}));
@@ -1488,14 +1814,58 @@
                     throw new Error(data.error || data.message || `HTTP ${res.status}`);
                 }
 
-                sessionBatchDispatched += (data.processed || 0);
-                const rem = data.remaining_queued ?? 0;
+                if (data.queue_runner) {
+                    serverQueueRunnerState = data.queue_runner;
+                }
 
-                if (statusEl) {
-                    statusEl.className = rem === 0 ? 'alert alert-success py-2 px-3 mt-3 mb-0' : 'alert alert-info py-2 px-3 mt-3 mb-0';
-                    statusEl.innerText = rem === 0
-                        ? `Completed! Dispatched ${sessionBatchDispatched} queued email(s) for this campaign.`
-                        : `Dispatched ${sessionBatchDispatched} email(s) so far (${rem} queued remaining)...`;
+                const rem = data.remaining_queued ?? 0;
+                if (rem === 0 || data.paused) {
+                    releasedOnServer = true;
+                }
+
+                if (data.already_running) {
+                    haltedByDuplicate = true;
+                    setQueueRunnerStatus(
+                        'alert alert-info',
+                        `Queue runner is already active in another session (${rem} queued remaining). Monitoring progress...`
+                    );
+                    fetchCampaignDetails();
+                    break;
+                }
+
+                if (data.paused || (data.skipped && data.reason === 'paused')) {
+                    stopBatchRunnerRequested = true;
+                    setQueueRunnerStatus(
+                        'alert alert-warning',
+                        `Queue runner paused (${rem} queued remaining). Click "Run Queued Emails" to resume.`
+                    );
+                    fetchCampaignDetails();
+                    break;
+                }
+
+                if (data.skipped) {
+                    releasedOnServer = true;
+                    fetchCampaignDetails();
+                    break;
+                }
+
+                sessionBatchDispatched += (data.processed || 0);
+
+                if (rem === 0) {
+                    setQueueRunnerStatus(
+                        'alert alert-success',
+                        `Completed! Dispatched ${sessionBatchDispatched} queued email(s) for this campaign.`
+                    );
+                } else if (stopBatchRunnerRequested) {
+                    setQueueRunnerStatus(
+                        'alert alert-warning',
+                        `Queue runner paused (${rem} queued remaining). Click "Run Queued Emails" to resume.`
+                    );
+                } else {
+                    setQueueRunnerStatus(
+                        'alert alert-info',
+                        `Dispatched ${sessionBatchDispatched} email(s) so far (${rem} queued remaining)...`
+                    );
                 }
 
                 fetchCampaignDetails();
@@ -1506,25 +1876,37 @@
 
                 if ((data.cooldown_seconds || 0) > 0) {
                     const waitSec = data.cooldown_seconds + 1;
-                    if (statusEl) {
-                        statusEl.className = 'alert alert-warning py-2 px-3 mt-3 mb-0';
-                        statusEl.innerText = `Rate-limit cooldown active. Waiting ${waitSec}s before resuming (${rem} remaining)...`;
+                    setQueueRunnerStatus(
+                        'alert alert-warning',
+                        `Rate-limit cooldown active. Waiting ${waitSec}s before resuming (${rem} remaining)...`
+                    );
+                    await sleepInterruptibleMs(waitSec * 1000);
+                    if (stopBatchRunnerRequested) {
+                        setQueueRunnerStatus(
+                            'alert alert-warning',
+                            `Queue runner paused (${rem} queued remaining). Click "Run Queued Emails" to resume.`
+                        );
+                        break;
                     }
-                    await sleepMs(waitSec * 1000);
                 } else if ((data.processed || 0) === 0 && (!Array.isArray(data.events) || data.events.length === 0)) {
-                    if (statusEl) {
-                        statusEl.className = 'alert alert-warning py-2 px-3 mt-3 mb-0';
-                        statusEl.innerText = `No emails dispatched in last pass (${rem} queued remaining). Stopping.`;
-                    }
+                    setQueueRunnerStatus(
+                        'alert alert-warning',
+                        `No emails dispatched in last pass (${rem} queued remaining). Stopping.`
+                    );
                     break;
                 }
             }
         } catch (err) {
-            if (statusEl) {
-                statusEl.className = 'alert alert-danger py-2 px-3 mt-3 mb-0';
-                statusEl.innerText = `Queue runner error: ${err.message || 'Unknown error'}`;
-            }
+            autoStartHaltedDueToError = true;
+            setQueueRunnerStatus(
+                'alert alert-danger',
+                `Queue runner error: ${err.message || 'Unknown error'}`
+            );
         } finally {
+            cancelRunnerSleep();
+            if (!releasedOnServer && !haltedByDuplicate) {
+                releaseRunnerLeaseBestEffort();
+            }
             isBatchRunnerActive = false;
             stopBatchRunnerRequested = false;
             fetchCampaignDetails();
@@ -1541,6 +1923,25 @@
                 .replace(/'/g, "&#039;")
             : '';
     }
+
+    window.addEventListener('pagehide', function () {
+        if (!isBatchRunnerActive || !campaignId || !currentRunnerId) {
+            return;
+        }
+        if (navigator.sendBeacon) {
+            const fd = new FormData();
+            fd.append('runner_id', currentRunnerId);
+            navigator.sendBeacon(`/api/campaign/${campaignId}/queue-runner/release`, fd);
+        }
+    });
+
+    window.addEventListener('pageshow', function (event) {
+        if (event.persisted) {
+            autoStartPending = true;
+            autoStartHaltedDueToError = false;
+            fetchCampaignDetails();
+        }
+    });
 
     window.onload = function() {
         if (typeof initSidebar === 'function') {

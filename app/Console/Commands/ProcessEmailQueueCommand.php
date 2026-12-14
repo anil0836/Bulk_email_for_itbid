@@ -28,6 +28,8 @@ class ProcessEmailQueueCommand extends Command
      */
     public function handle(CampaignProcessingService $processingService): int
     {
+        $processingService->recordCronHeartbeat();
+
         $limit = $this->option('limit') !== null ? (int) $this->option('limit') : null;
         $timeout = $this->option('timeout') !== null ? (int) $this->option('timeout') : 55;
 

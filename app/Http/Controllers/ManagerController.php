@@ -41,6 +41,8 @@ class ManagerController extends Controller
             return response()->json(['error' => 'Unauthorized. View Team Campaigns permission required.'], 403);
         }
 
+        app(\App\Services\CampaignProcessingService::class)->promoteDueScheduledCampaigns();
+
         $teamService = app(\App\Services\TeamService::class);
 
         $teamMemberId = $request->input('team_member_id');

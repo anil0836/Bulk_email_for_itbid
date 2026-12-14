@@ -95,7 +95,8 @@ class ProcessSpecificCampaignQueueCommand extends Command
         );
 
         if ($this->option('dry-run')) {
-            $sampleLogs = $processingService->getEligibleQueuedQuery($campaign->id, readyForRetryOnly: false)
+            $includeScheduled = $campaign->status === 'scheduled' && $processingService->isCampaignScheduleDue($campaign);
+            $sampleLogs = $processingService->getEligibleQueuedQuery($campaign->id, readyForRetryOnly: false, includeScheduled: $includeScheduled)
                 ->orderBy('created_at', 'asc')
                 ->orderBy('id', 'asc')
                 ->limit(5)

@@ -959,21 +959,43 @@
                 statusBadge = '<span class="badge badge-info-soft" style="color: #2563eb;"><span class="spinner-grow spinner-grow-sm me-1" role="status"></span>Sending</span>';
             } else if (c.status === 'queued') {
                 statusBadge = '<span class="badge badge-warning-soft" style="color: #d97706;">Queued</span>';
+            } else if (c.status === 'scheduled') {
+                statusBadge = '<span class="badge bg-primary-soft text-indigo-700"><i class="bi bi-calendar me-1"></i>Scheduled</span>';
+            } else if (['pending_approval', 'pending_line_manager', 'pending_manager'].includes(c.status)) {
+                statusBadge = '<span class="badge bg-warning-soft text-amber-900">Pending Approval</span>';
+            } else if (c.status === 'rejected') {
+                statusBadge = '<span class="badge bg-danger-soft text-rose-700">Rejected</span>';
             } else {
-                statusBadge = '<span class="badge bg-secondary-soft">Draft</span>';
+                statusBadge = `<span class="badge bg-secondary-soft">${escapeHtml(c.status || 'Draft')}</span>`;
             }
 
             const sendProgress = c.total_requested > 0 
                 ? Math.round(((c.total_approved + c.total_blocked) / c.total_requested) * 100) 
                 : 0;
 
-            const dateStr = new Date(c.created_at).toLocaleDateString() + ' ' + new Date(c.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+            const createdRaw = String(c.created_at || '');
+            const createdIso = /(Z|[+-]\d{2}:?\d{2})$/i.test(createdRaw) ? createdRaw : (createdRaw ? createdRaw.replace(' ', 'T') + 'Z' : '');
+            const createdDt = createdIso ? new Date(createdIso) : new Date(c.created_at);
+            const dateStr = !isNaN(createdDt.getTime())
+                ? (createdDt.toLocaleDateString() + ' ' + createdDt.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}))
+                : createdRaw;
+
+            let schedNote = '';
+            if (c.status === 'scheduled' && c.scheduled_at) {
+                const schedRaw = String(c.scheduled_at);
+                const schedIso = /(Z|[+-]\d{2}:?\d{2})$/i.test(schedRaw) ? schedRaw : schedRaw.replace(' ', 'T') + 'Z';
+                const schedDt = new Date(schedIso);
+                if (!isNaN(schedDt.getTime())) {
+                    schedNote = `<div class="text-indigo-600 font-monospace" style="font-size: 0.68rem;">Sched: ${schedDt.toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})}</div>`;
+                }
+            }
 
             html += `
                 <tr>
                     <td class="ps-4">
                         <div class="fw-semibold text-zinc-900">${escapeHtml(c.subject)}</div>
                         <small class="text-zinc-500" style="font-size: 0.74rem;">Created by ${c.username}</small>
+                        ${schedNote}
                     </td>
                     <td><span class="badge bg-secondary-soft font-monospace">${escapeHtml(c.sending_domain)}</span></td>
                     <td class="text-zinc-500" style="font-size: 0.78rem;">${dateStr}</td>

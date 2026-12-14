@@ -198,7 +198,7 @@
                                     </div>
                                     @if($c->scheduled_at)
                                     <div class="text-indigo-600 font-monospace mt-0.5" style="font-size: 0.7rem;">
-                                        <i class="bi bi-clock me-1"></i> Sched: {{ $c->scheduled_at->format('M d, Y h:i A') }}
+                                        <i class="bi bi-clock me-1"></i> Sched: <span class="js-local-dt" data-iso="{{ $c->scheduled_at->toIso8601String() }}">{{ $c->scheduled_at->format('M d, Y h:i A') }} UTC</span>
                                     </div>
                                     @endif
                                 </td>
@@ -380,5 +380,16 @@
             summary.innerText = `Showing ${visibleCount} campaigns`;
         }
     }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        document.querySelectorAll('.js-local-dt[data-iso]').forEach(el => {
+            const iso = el.getAttribute('data-iso');
+            if (!iso) return;
+            const d = new Date(iso);
+            if (!isNaN(d.getTime())) {
+                el.textContent = d.toLocaleString([], { month: 'short', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+            }
+        });
+    });
 </script>
 @endsection

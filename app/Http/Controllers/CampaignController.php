@@ -95,6 +95,8 @@ class CampaignController extends Controller
             abort(403, 'Unauthorized. You do not have permission to view campaigns.');
         }
 
+        $this->processingService->promoteDueScheduledCampaigns();
+
         // Fetch campaigns belonging to this user account
         $campaigns = Campaign::where('user_id', $user->id)
             ->with(['approver:id,username,name', 'currentApprover:id,username,name', 'rejecter:id,username,name'])
@@ -442,12 +444,23 @@ class CampaignController extends Controller
             $replyTo = !empty($userEmail) ? $userEmail : config('pabbly.reply_to', 'support@b2bexportsllc.com');
         }
 
-        // 3. Schedule time validation
+        // 3. Schedule time validation (respects explicit scheduled_timezone, defaulting to app timezone)
         $scheduledDt = null;
         if ($scheduleTime) {
             try {
-                $scheduledDt = Carbon::parse($scheduleTime);
-                $now = Carbon::now();
+                $scheduleTimezone = trim((string) $request->input('scheduled_timezone', ''));
+                $appTimezone = (string) config('app.timezone', 'UTC');
+                $hasExplicitOffset = (bool) preg_match('/(Z|[+-]\d{2}:?\d{2})$/i', trim((string) $scheduleTime));
+
+                if ($hasExplicitOffset) {
+                    $scheduledDt = Carbon::parse($scheduleTime)->setTimezone($appTimezone);
+                } elseif ($scheduleTimezone !== '' && in_array($scheduleTimezone, timezone_identifiers_list(), true)) {
+                    $scheduledDt = Carbon::parse($scheduleTime, $scheduleTimezone)->setTimezone($appTimezone);
+                } else {
+                    $scheduledDt = Carbon::parse($scheduleTime, $appTimezone)->setTimezone($appTimezone);
+                }
+
+                $now = Carbon::now($appTimezone);
 
                 if ($scheduledDt->lte($now)) {
                     return response()->json(['error' => 'Scheduled time must be in the future.'], 400);
@@ -661,6 +674,7 @@ class CampaignController extends Controller
         $approvalService->recordSubmission($campaign, $user);
 
         // 6. Insert Campaign Members & logs for approved recipients
+        $validatedTimestamp = Carbon::now();
         foreach ($approvedRecords as $rec) {
             $member = CampaignMember::create([
                 'campaign_id' => $campaignId,
@@ -675,7 +689,7 @@ class CampaignController extends Controller
                 'owner_name' => $rec['owner_name'] ?? null,
                 'owner_email' => $rec['owner_email'] ?? null,
                 'owner_verification_status' => $rec['owner_verification_status'] ?? 'verified',
-                'last_owner_verified_at' => !empty($rec['last_owner_verified_at']) ? Carbon::parse($rec['last_owner_verified_at']) : Carbon::now(),
+                'last_owner_verified_at' => !empty($rec['last_owner_verified_at']) ? Carbon::parse($rec['last_owner_verified_at']) : $validatedTimestamp,
                 'status' => $status,
             ]);
 
@@ -692,6 +706,7 @@ class CampaignController extends Controller
                 'country' => !empty($rec['country']) ? $rec['country'] : null,
                 'region' => !empty($rec['region']) ? $rec['region'] : null,
                 'city' => !empty($rec['city']) ? $rec['city'] : null,
+                'validated_at' => $validatedTimestamp,
                 'tracking_token' => (string) Str::uuid(),
             ]);
         }
@@ -711,7 +726,7 @@ class CampaignController extends Controller
                 'owner_name' => $recordData['owner_name'] ?? null,
                 'owner_email' => $recordData['owner_email'] ?? null,
                 'owner_verification_status' => $recordData['owner_verification_status'] ?? 'unverified',
-                'last_owner_verified_at' => Carbon::now(),
+                'last_owner_verified_at' => $validatedTimestamp,
                 'status' => 'blocked',
             ]);
 
@@ -729,6 +744,7 @@ class CampaignController extends Controller
                 'country' => !empty($recordData['country']) ? $recordData['country'] : null,
                 'region' => !empty($recordData['region']) ? $recordData['region'] : null,
                 'city' => !empty($recordData['city']) ? $recordData['city'] : null,
+                'validated_at' => $validatedTimestamp,
                 'tracking_token' => (string) Str::uuid(),
             ]);
         }
@@ -767,6 +783,7 @@ class CampaignController extends Controller
             'success' => true,
             'campaign_id' => $campaignId,
             'status' => $status,
+            'scheduled_at' => $scheduledDt ? $scheduledDt->toIso8601String() : null,
             'approval_stage' => $approvalStage,
             'current_approver_id' => $currentApproverId,
             'approver_name' => $approverName,
@@ -797,6 +814,9 @@ class CampaignController extends Controller
         if (!$accessible) {
             return response()->json(['error' => 'Unauthorized access to campaign.'], 403);
         }
+
+        // Automatically promote this scheduled campaign to 'queued' once its scheduled time arrives
+        $this->processingService->promoteDueScheduledCampaigns($campaignId);
 
         $campaignRow = DB::table('campaigns')
             ->join('users', 'campaigns.user_id', '=', 'users.id')
@@ -888,13 +908,37 @@ class CampaignController extends Controller
             false
         ) : null;
 
+        $appTz = (string) config('app.timezone', 'UTC');
+        $campaignData = (array) $campaignRow;
+        $campaignData['created_at_iso'] = $this->formatIsoTimestamp($campaignData['created_at'] ?? null);
+        $campaignData['scheduled_at_iso'] = $this->formatIsoTimestamp($campaignData['scheduled_at'] ?? null);
+        $campaignData['approval_at_iso'] = $this->formatIsoTimestamp($campaignData['approval_at'] ?? null);
+
+        $scheduledCarbon = !empty($campaignRow->scheduled_at)
+            ? Carbon::parse($campaignRow->scheduled_at, $appTz)
+            : null;
+        $isScheduleDue = ($campaignRow->status === 'scheduled')
+            && ($scheduledCarbon === null || !$scheduledCarbon->isFuture());
+
         return response()->json([
-            'campaign' => (array) $campaignRow,
+            'campaign' => $campaignData,
             'recipient_logs' => $logs,
             'members' => $members,
             'approvals' => $approvals,
             'attachments_list' => $attachmentDetails,
             'rendered_preview' => $renderedPreview,
+            'queue_runner' => $this->processingService->getQueueRunnerState($campaignId),
+            'schedule_info' => [
+                'is_scheduled' => $campaignRow->status === 'scheduled',
+                'scheduled_at' => $campaignData['scheduled_at_iso'],
+                'is_due' => $isScheduleDue,
+                'seconds_until_due' => $scheduledCarbon && $scheduledCarbon->isFuture()
+                    ? max(0, (int) Carbon::now()->diffInSeconds($scheduledCarbon, false))
+                    : 0,
+                'remaining_queued' => $this->processingService->countRemainingQueued($campaignId),
+                'scheduled_pending' => $this->processingService->countScheduledPending($campaignId),
+            ],
+            'cron_status' => $this->processingService->getCronHealthStatus(),
         ]);
     }
 
@@ -1747,6 +1791,8 @@ class CampaignController extends Controller
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 
+        $this->processingService->promoteDueScheduledCampaigns();
+
         $filterUserId = $request->input('user_id') ?: $request->input('team_member_id');
         $filterTeam = $request->input('team');
 
@@ -1814,9 +1860,262 @@ class CampaignController extends Controller
     }
 
     /**
+     * Authenticate and authorize access to queue runner controls for a specific campaign.
+     *
+     * @return array{0: ?User, 1: ?Campaign, 2: ?\Illuminate\Http\JsonResponse}
+     */
+    protected function authorizeQueueRunnerRequest(string $campaignId): array
+    {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user) {
+            return [null, null, response()->json(['error' => 'Unauthorized'], 401)];
+        }
+
+        if (
+            !$user->can('bulk-mail.send')
+            && !$user->can('campaign.create')
+            && !$user->can('team-campaigns.approve')
+        ) {
+            return [null, null, response()->json(['error' => 'Unauthorized. Permission required to process queued campaign emails.'], 403)];
+        }
+
+        if (!Campaign::where('id', $campaignId)->exists()) {
+            return [null, null, response()->json(['error' => 'Campaign not found.'], 404)];
+        }
+
+        $campaign = Campaign::accessibleBy($user)->find($campaignId);
+        if (!$campaign) {
+            return [null, null, response()->json(['error' => 'Unauthorized access to campaign.'], 403)];
+        }
+
+        return [$user, $campaign, null];
+    }
+
+    /**
+     * Build a consistent queue runner JSON response payload without processing emails.
+     */
+    protected function queueRunnerControlResponse(
+        Campaign $campaign,
+        array $extra = []
+    ): \Illuminate\Http\JsonResponse {
+        return response()->json(array_merge([
+            'success' => true,
+            'campaign_id' => $campaign->id,
+            'campaign_status' => $campaign->status,
+            'processed' => 0,
+            'remaining_queued' => $this->processingService->countRemainingQueued($campaign->id),
+            'cooldown_seconds' => 0,
+            'events' => [],
+            'already_running' => false,
+            'paused' => $this->processingService->isCampaignPaused($campaign->id),
+            'queue_runner' => $this->processingService->getQueueRunnerState($campaign->id),
+        ], $extra));
+    }
+
+    /**
+     * Explicitly pause the queue runner for a campaign across refreshes, polling, and tabs.
+     */
+    public function apiPauseQueueRunner(string $campaignId, Request $request)
+    {
+        [$user, $campaign, $errorResponse] = $this->authorizeQueueRunnerRequest($campaignId);
+        if ($errorResponse !== null) {
+            return $errorResponse;
+        }
+
+        $runnerId = trim((string) $request->input('runner_id', ''));
+        $this->processingService->pauseCampaignQueue($campaign->id, (int) $user->id, $runnerId !== '' ? $runnerId : null);
+
+        return $this->queueRunnerControlResponse($campaign, ['paused' => true]);
+    }
+
+    /**
+     * Release the active UI runner lease when a tab stops or unloads.
+     */
+    public function apiReleaseQueueRunner(string $campaignId, Request $request)
+    {
+        [$user, $campaign, $errorResponse] = $this->authorizeQueueRunnerRequest($campaignId);
+        if ($errorResponse !== null) {
+            return $errorResponse;
+        }
+
+        $runnerId = trim((string) $request->input('runner_id', ''));
+        $released = $runnerId !== ''
+            ? $this->processingService->releaseRunnerLease($campaign->id, $runnerId)
+            : false;
+
+        return response()->json([
+            'success' => true,
+            'campaign_id' => $campaign->id,
+            'released' => $released,
+            'queue_runner' => $this->processingService->getQueueRunnerState($campaign->id),
+        ]);
+    }
+
+    /**
      * Process a batch of existing queued emails for ONE specific approved campaign with unique Pabbly campaign names.
      */
     public function apiProcessQueued(string $campaignId, Request $request)
+    {
+        [$user, $campaign, $errorResponse] = $this->authorizeQueueRunnerRequest($campaignId);
+        if ($errorResponse !== null) {
+            return $errorResponse;
+        }
+
+        if (!$campaign->isFullyApproved()) {
+            return response()->json(['error' => "Campaign is not approved for sending (status: {$campaign->status})."], 422);
+        }
+
+        if ($campaign->status === 'scheduled' && $campaign->scheduled_at && $campaign->scheduled_at->isFuture()) {
+            return response()->json(['error' => 'Campaign is scheduled for future dispatch.'], 422);
+        }
+
+        if ($campaign->status === 'scheduled') {
+            $this->processingService->promoteDueScheduledCampaigns($campaign->id);
+            $campaign->refresh();
+        }
+
+        $trigger = strtolower(trim((string) $request->input('trigger', 'manual')));
+        $isAuto = ($trigger === 'auto');
+        $isContinue = ($trigger === 'continue');
+        $shouldResume = $request->boolean('resume') || (!$isAuto && !$isContinue);
+        $runnerId = trim((string) $request->input('runner_id', ''));
+
+        if ($isAuto) {
+            $isEligibleAutoStatus = in_array($campaign->status, ['approved', 'queued', 'sending'], true)
+                || ($campaign->status === 'scheduled' && $this->processingService->isCampaignScheduleDue($campaign));
+            if (!$isEligibleAutoStatus) {
+                return $this->queueRunnerControlResponse($campaign, [
+                    'skipped' => true,
+                    'reason' => 'ineligible_status',
+                ]);
+            }
+
+            if ($this->processingService->isCampaignPaused($campaign->id)) {
+                return $this->queueRunnerControlResponse($campaign, [
+                    'skipped' => true,
+                    'paused' => true,
+                    'reason' => 'paused',
+                ]);
+            }
+
+            if ($this->processingService->countRemainingQueued($campaign->id) === 0) {
+                return $this->queueRunnerControlResponse($campaign, [
+                    'skipped' => true,
+                    'remaining_queued' => 0,
+                    'reason' => 'no_pending_emails',
+                ]);
+            }
+        } elseif ($isContinue && $this->processingService->isCampaignPaused($campaign->id)) {
+            if ($runnerId !== '') {
+                $this->processingService->releaseRunnerLease($campaign->id, $runnerId);
+            }
+            return $this->queueRunnerControlResponse($campaign, [
+                'skipped' => true,
+                'paused' => true,
+                'reason' => 'paused',
+            ]);
+        }
+
+        if ($shouldResume && $this->processingService->isCampaignPaused($campaign->id)) {
+            $this->processingService->resumeCampaignQueue($campaign->id);
+        }
+
+        if (!$this->processingService->claimRunnerLease($campaign->id, $runnerId, (int) $user->id, 60)) {
+            return $this->queueRunnerControlResponse($campaign, [
+                'already_running' => true,
+            ]);
+        }
+
+        try {
+            $rateLimiter = app(\App\Services\PabblyRateLimiterService::class);
+            $pabblyApiKey = (string) config('pabbly.api_key', '');
+            if ($request->boolean('force') && !$isAuto) {
+                $this->processingService->forcePrepareCampaignQueue($campaign->id, $pabblyApiKey);
+            } elseif ($request->boolean('clear_cooldown') && $user->isAdminRole()) {
+                $rateLimiter->clearState($pabblyApiKey);
+            }
+
+            $batchSize = max(1, min(10, (int) $request->input('batch_size', 3)));
+            $events = [];
+            $lockedByAnotherWorker = false;
+
+            @set_time_limit(120);
+            $processed = $this->processingService->processQueuedEmails(
+                maxEmails: $batchSize,
+                maxExecutionSeconds: 25,
+                campaignId: $campaign->id,
+                useUniqueCampaignName: true,
+                onRecipientProcessed: function (array $event) use (&$events): void {
+                    $events[] = $event;
+                },
+                lockedByAnotherWorker: $lockedByAnotherWorker
+            );
+
+            if ($lockedByAnotherWorker) {
+                if ($runnerId !== '') {
+                    $this->processingService->releaseRunnerLease($campaign->id, $runnerId);
+                }
+                return $this->queueRunnerControlResponse($campaign, [
+                    'already_running' => true,
+                ]);
+            }
+
+            $campaign->refresh();
+            $remainingQueued = $this->processingService->countRemainingQueued($campaign->id);
+
+            $waitSeconds = 0;
+            if ($rateLimiter->isInCooldown($pabblyApiKey)) {
+                $waitSeconds = max(1, $rateLimiter->getCooldownRemainingSeconds($pabblyApiKey));
+            } else {
+                $earliestRetry = $this->processingService->getEarliestRetryTimestamp($campaign->id);
+                if ($earliestRetry && $earliestRetry->isFuture()) {
+                    $waitSeconds = max(1, (int) Carbon::now()->diffInSeconds($earliestRetry, false));
+                }
+            }
+
+            $isPausedNow = $this->processingService->isCampaignPaused($campaign->id);
+            if ($runnerId !== '') {
+                if ($remainingQueued === 0 || $isPausedNow) {
+                    $this->processingService->releaseRunnerLease($campaign->id, $runnerId);
+                } else {
+                    $this->processingService->refreshRunnerLease($campaign->id, $runnerId, (int) $user->id, max(20, $waitSeconds + 15));
+                }
+            }
+
+            if ($processed > 0) {
+                $this->auditService->logActivity(
+                    $user->id,
+                    'Process Queued Campaign Batch',
+                    "Dispatched {$processed} queued email(s) for campaign '{$campaign->subject}' (ID: {$campaign->id}); {$remainingQueued} remaining.",
+                    $request->ip()
+                );
+            }
+
+            return response()->json([
+                'success' => true,
+                'campaign_id' => $campaign->id,
+                'campaign_status' => $campaign->status,
+                'processed' => $processed,
+                'remaining_queued' => $remainingQueued,
+                'cooldown_seconds' => $waitSeconds,
+                'events' => $events,
+                'already_running' => false,
+                'paused' => $isPausedNow,
+                'queue_runner' => $this->processingService->getQueueRunnerState($campaign->id),
+            ]);
+        } catch (\Throwable $e) {
+            if ($runnerId !== '') {
+                $this->processingService->releaseRunnerLease($campaign->id, $runnerId);
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Promote due scheduled campaigns and dispatch a small batch for the oldest eligible
+     * unpaused campaign accessible to the user (fallback when OS cron is not active).
+     */
+    public function apiProcessDueQueue(Request $request)
     {
         $user = Auth::user() ?: User::find(session('user_id'));
         if (!$user) {
@@ -1831,76 +2130,96 @@ class CampaignController extends Controller
             return response()->json(['error' => 'Unauthorized. Permission required to process queued campaign emails.'], 403);
         }
 
-        if (!Campaign::where('id', $campaignId)->exists()) {
-            return response()->json(['error' => 'Campaign not found.'], 404);
-        }
-
-        $campaign = Campaign::accessibleBy($user)->find($campaignId);
-        if (!$campaign) {
-            return response()->json(['error' => 'Unauthorized access to campaign.'], 403);
-        }
-
-        if (!$campaign->isFullyApproved()) {
-            return response()->json(['error' => "Campaign is not approved for sending (status: {$campaign->status})."], 422);
-        }
-
-        if ($campaign->status === 'scheduled' && $campaign->scheduled_at && $campaign->scheduled_at->isFuture()) {
-            return response()->json(['error' => 'Campaign is scheduled for future dispatch.'], 422);
-        }
+        $promoted = $this->processingService->promoteDueScheduledCampaigns();
 
         $rateLimiter = app(\App\Services\PabblyRateLimiterService::class);
         $pabblyApiKey = (string) config('pabbly.api_key', '');
-        if ($request->boolean('force')) {
-            $this->processingService->forcePrepareCampaignQueue($campaign->id, $pabblyApiKey);
-        } elseif ($request->boolean('clear_cooldown') && $user->isAdminRole()) {
-            $rateLimiter->clearState($pabblyApiKey);
-        }
-
-        $batchSize = max(1, min(10, (int) $request->input('batch_size', 3)));
-        $events = [];
-
-        @set_time_limit(120);
-        $processed = $this->processingService->processQueuedEmails(
-            maxEmails: $batchSize,
-            maxExecutionSeconds: 25,
-            campaignId: $campaign->id,
-            useUniqueCampaignName: true,
-            onRecipientProcessed: function (array $event) use (&$events): void {
-                $events[] = $event;
-            }
-        );
-
-        $campaign->refresh();
-        $remainingQueued = $this->processingService->countRemainingQueued($campaign->id);
-
-        $waitSeconds = 0;
         if ($rateLimiter->isInCooldown($pabblyApiKey)) {
-            $waitSeconds = max(1, $rateLimiter->getCooldownRemainingSeconds($pabblyApiKey));
-        } else {
-            $earliestRetry = $this->processingService->getEarliestRetryTimestamp($campaign->id);
-            if ($earliestRetry && $earliestRetry->isFuture()) {
-                $waitSeconds = max(1, (int) Carbon::now()->diffInSeconds($earliestRetry, false));
+            return response()->json([
+                'success' => true,
+                'promoted' => $promoted,
+                'processed' => 0,
+                'cooldown_seconds' => $rateLimiter->getCooldownRemainingSeconds($pabblyApiKey),
+                'skipped' => true,
+                'reason' => 'cooldown',
+            ]);
+        }
+
+        $pumpLock = \Illuminate\Support\Facades\Cache::lock('pabbly:web_due_pump', 25);
+        if (!$pumpLock->get()) {
+            return response()->json([
+                'success' => true,
+                'promoted' => $promoted,
+                'processed' => 0,
+                'skipped' => true,
+                'reason' => 'pump_busy',
+            ]);
+        }
+
+        try {
+            $excludeCampaignId = trim((string) $request->input('exclude_campaign_id', ''));
+
+            $candidates = Campaign::accessibleBy($user)
+                ->whereIn('status', ['approved', 'queued', 'sending'])
+                ->orderBy('created_at', 'asc')
+                ->get();
+
+            $targetCampaign = null;
+            foreach ($candidates as $candidate) {
+                if ($excludeCampaignId !== '' && $candidate->id === $excludeCampaignId) {
+                    continue;
+                }
+                if (!$candidate->isFullyApproved()) {
+                    continue;
+                }
+                if ($this->processingService->isCampaignPaused($candidate->id)) {
+                    continue;
+                }
+                $runnerState = $this->processingService->getQueueRunnerState($candidate->id);
+                if (!empty($runnerState['active'])) {
+                    continue;
+                }
+                if ($this->processingService->getEligibleQueuedQuery($candidate->id, readyForRetryOnly: true, includeScheduled: true)->exists()) {
+                    $targetCampaign = $candidate;
+                    break;
+                }
             }
-        }
 
-        if ($processed > 0) {
-            $this->auditService->logActivity(
-                $user->id,
-                'Process Queued Campaign Batch',
-                "Dispatched {$processed} queued email(s) for campaign '{$campaign->subject}' (ID: {$campaign->id}); {$remainingQueued} remaining.",
-                $request->ip()
+            if (!$targetCampaign) {
+                return response()->json([
+                    'success' => true,
+                    'promoted' => $promoted,
+                    'processed' => 0,
+                    'skipped' => true,
+                    'reason' => 'no_eligible_campaigns',
+                ]);
+            }
+
+            @set_time_limit(120);
+            $processed = $this->processingService->processQueuedEmails(
+                maxEmails: 3,
+                maxExecutionSeconds: 15,
+                campaignId: $targetCampaign->id,
+                useUniqueCampaignName: true
             );
-        }
 
-        return response()->json([
-            'success' => true,
-            'campaign_id' => $campaign->id,
-            'campaign_status' => $campaign->status,
-            'processed' => $processed,
-            'remaining_queued' => $remainingQueued,
-            'cooldown_seconds' => $waitSeconds,
-            'events' => $events,
-        ]);
+            $targetCampaign->refresh();
+            $remainingQueued = $this->processingService->countRemainingQueued($targetCampaign->id);
+
+            return response()->json([
+                'success' => true,
+                'promoted' => $promoted,
+                'campaign_id' => $targetCampaign->id,
+                'campaign_status' => $targetCampaign->status,
+                'processed' => $processed,
+                'remaining_queued' => $remainingQueued,
+                'cooldown_seconds' => $rateLimiter->isInCooldown($pabblyApiKey)
+                    ? $rateLimiter->getCooldownRemainingSeconds($pabblyApiKey)
+                    : 0,
+            ]);
+        } finally {
+            $pumpLock->release();
+        }
     }
 
     /**

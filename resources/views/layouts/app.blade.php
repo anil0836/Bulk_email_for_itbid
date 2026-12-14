@@ -1068,6 +1068,42 @@
 
     <!-- Bootstrap Bundle JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    @php
+        $layoutPulseUser = Auth::user() ?: \App\Models\User::find(session('user_id'));
+        $canRunDueQueuePulse = $layoutPulseUser && (
+            $layoutPulseUser->can('bulk-mail.send')
+            || $layoutPulseUser->can('campaign.create')
+            || $layoutPulseUser->can('team-campaigns.approve')
+        );
+    @endphp
+    @if($canRunDueQueuePulse)
+    <script>
+        (function () {
+            if (window.__dueQueuePulseInit) return;
+            window.__dueQueuePulseInit = true;
+            const path = window.location.pathname || '';
+            const reservedPaths = ['/campaign/new', '/campaign/create', '/campaign/bulk', '/campaign/list', '/campaign/sample-csv'];
+            const isCampaignDetailPage = path.startsWith('/campaign/') && !reservedPaths.includes(path);
+            if (isCampaignDetailPage) {
+                return;
+            }
+            let inFlight = false;
+            function runDueQueuePulse() {
+                if (inFlight || document.visibilityState === 'hidden') return;
+                inFlight = true;
+                fetch('/api/campaigns/process-due', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    body: JSON.stringify({})
+                })
+                .catch(() => {})
+                .finally(() => { inFlight = false; });
+            }
+            setTimeout(runDueQueuePulse, 2000);
+            setInterval(runDueQueuePulse, 25000);
+        })();
+    </script>
+    @endif
     @yield('extra_scripts')
 </body>
 

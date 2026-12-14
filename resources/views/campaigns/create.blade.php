@@ -968,13 +968,24 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                         <div class="col-md-6">
                             <label for="schedule-datetime" class="form-label mb-1 fw-semibold text-zinc-700"
                                 style="font-size: 0.8rem;">
-                                <i class="bi bi-clock me-1 text-primary"></i> Schedule Send (Atlanta EST/EDT)
+                                <i class="bi bi-clock me-1 text-primary"></i> Schedule Send (Optional)
                             </label>
                             <div class="input-group">
-                                <input type="datetime-local" id="schedule-datetime" class="form-control">
+                                <input type="datetime-local" id="schedule-datetime" class="form-control"
+                                    oninput="updateSchedulePreview()" onchange="updateSchedulePreview()">
+                                <select id="schedule-timezone" class="form-select" style="max-width: 185px; font-size: 0.8rem;"
+                                    onchange="updateSchedulePreview()" title="Schedule Input Timezone">
+                                    <option value="America/New_York" selected>Atlanta (EST/EDT)</option>
+                                    <option value="Asia/Kolkata">India (IST)</option>
+                                    <option value="UTC">UTC</option>
+                                    <option value="Europe/London">London (GMT/BST)</option>
+                                    <option value="America/Los_Angeles">San Francisco (PST/PDT)</option>
+                                </select>
                                 <button class="btn btn-outline-secondary" type="button"
                                     onclick="showTimezoneChecker()"><i class="bi bi-globe"></i> Timezones</button>
                             </div>
+                            <div id="schedule-preview-note" class="form-text text-indigo-700 fw-medium d-none"
+                                style="font-size: 0.72rem;"></div>
                             <div class="form-text text-zinc-500" style="font-size: 0.72rem;">Leave empty to dispatch as
                                 soon as campaign is approved.</div>
                         </div>
@@ -2755,6 +2766,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
         const reply_to = (replyToEl && replyToEl.value.trim()) ? replyToEl.value.trim() : defaultUserReplyTo;
         const body = getCampaignBodyContent();
         const scheduled_at = document.getElementById('schedule-datetime').value || null;
+        const scheduled_timezone = document.getElementById('schedule-timezone')?.value || 'America/New_York';
         const templateId = document.getElementById('template-select').value || null;
         const signatureId = document.getElementById('signature-select').value || null;
 
@@ -2778,7 +2790,10 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
             formData.append('from_address', from_address);
             formData.append('reply_to', reply_to);
             formData.append('body', body);
-            if (scheduled_at) formData.append('scheduled_at', scheduled_at);
+            if (scheduled_at) {
+                formData.append('scheduled_at', scheduled_at);
+                formData.append('scheduled_timezone', scheduled_timezone);
+            }
             if (templateId) formData.append('template_id', templateId);
             if (signatureId) formData.append('signature_id', signatureId);
 
@@ -2821,6 +2836,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
                 body,
                 attachments: attachedFilesList,
                 scheduled_at: scheduled_at,
+                scheduled_timezone: scheduled_at ? scheduled_timezone : null,
                 template_id: templateId,
                 signature_id: signatureId
             };
@@ -3401,32 +3417,86 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
         { name: "Sydney (Australia) - AEST/AEDT", tz: "Australia/Sydney" }
     ];
 
-    function getAtlantaDate(datetimeStr) {
+    function getScheduleDateInTimezone(datetimeStr, timeZone = 'America/New_York') {
+        if (!datetimeStr || !datetimeStr.includes('T')) {
+            return new Date();
+        }
         const parts = datetimeStr.split('T');
         const dateParts = parts[0].split('-');
         const timeParts = parts[1].split(':');
-        
+
         const year = parseInt(dateParts[0], 10);
-        const month = parseInt(dateParts[1], 10) - 1;
+        const month = parseInt(dateParts[1], 10);
         const day = parseInt(dateParts[2], 10);
         const hour = parseInt(timeParts[0], 10);
         const minute = parseInt(timeParts[1], 10);
-        
-        const formatter = new Intl.DateTimeFormat('en-US', {
-            timeZone: 'America/New_York',
-            year: 'numeric', month: 'numeric', day: 'numeric',
-            hour: 'numeric', minute: 'numeric', second: 'numeric',
-            hour12: false
+
+        const tzFormatter = new Intl.DateTimeFormat('en-US', {
+            timeZone: timeZone || 'America/New_York',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hourCycle: 'h23'
         });
-        
-        for (const offset of [-4, -5]) {
-            const candidate = new Date(Date.UTC(year, month, day, hour - offset, minute));
-            const formatted = formatter.format(candidate);
-            if (formatted.includes(`${hour}:${minute}`) || formatted.includes(` ${hour}:${minute}`)) {
-                return candidate;
-            }
+
+        const getZonedAsUtcMs = (utcMs) => {
+            const p = {};
+            tzFormatter.formatToParts(new Date(utcMs)).forEach(part => {
+                if (part.type !== 'literal') p[part.type] = parseInt(part.value, 10);
+            });
+            return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second || 0);
+        };
+
+        const targetWallUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0);
+        let candidateMs = targetWallUtcMs;
+        for (let i = 0; i < 2; i++) {
+            const diff = getZonedAsUtcMs(candidateMs) - candidateMs;
+            candidateMs = targetWallUtcMs - diff;
         }
-        return new Date(year, month, day, hour, minute);
+        return new Date(candidateMs);
+    }
+
+    function getAtlantaDate(datetimeStr) {
+        return getScheduleDateInTimezone(datetimeStr, 'America/New_York');
+    }
+
+    function updateSchedulePreview() {
+        const dtInput = document.getElementById('schedule-datetime');
+        const tzSelect = document.getElementById('schedule-timezone');
+        const noteEl = document.getElementById('schedule-preview-note');
+        if (!dtInput || !noteEl) return;
+
+        const val = dtInput.value;
+        if (!val) {
+            noteEl.classList.add('d-none');
+            noteEl.textContent = '';
+            return;
+        }
+
+        const tz = tzSelect ? tzSelect.value : 'America/New_York';
+        const utcDate = getScheduleDateInTimezone(val, tz);
+        const localStr = utcDate.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+        const utcStr = utcDate.toLocaleString('en-US', { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' });
+
+        noteEl.textContent = `Dispatch time: ${localStr} (Your Local) • ${utcStr} UTC`;
+        noteEl.classList.remove('d-none');
+    }
+
+    function initScheduleTimezoneSelector() {
+        const tzSelect = document.getElementById('schedule-timezone');
+        if (!tzSelect) return;
+        try {
+            const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            if (localTz && !Array.from(tzSelect.options).some(opt => opt.value === localTz)) {
+                const opt = document.createElement('option');
+                opt.value = localTz;
+                opt.textContent = `Local (${localTz})`;
+                tzSelect.appendChild(opt);
+            }
+        } catch (e) {}
     }
 
     function showTimezoneChecker() {
@@ -3436,13 +3506,14 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
             return;
         }
 
-        const utcDate = getAtlantaDate(datetimeInput);
-        
+        const selectedTz = document.getElementById('schedule-timezone')?.value || 'America/New_York';
+        const utcDate = getScheduleDateInTimezone(datetimeInput, selectedTz);
+
         document.getElementById('tz-atlanta-input-label').innerText = new Date(utcDate).toLocaleString('en-US', {
-            timeZone: 'America/New_York',
+            timeZone: selectedTz,
             dateStyle: 'medium',
             timeStyle: 'short'
-        }) + " (Atlanta Time)";
+        }) + ` (${selectedTz})`;
 
         const tbody = document.getElementById('timezone-conversion-table-body');
         let html = '';
@@ -3475,6 +3546,7 @@ $isAdminUser = $currentComposeUser && $currentComposeUser->isAdminRole();
     }
 
     window.onload = function() {
+        initScheduleTimezoneSelector();
         loadSendingDomains();
         @if(!$isPasteMode && $canCreateCampaignMode)
         loadRecipients();

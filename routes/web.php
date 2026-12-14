@@ -211,8 +211,14 @@ Route::middleware(['app_auth'])->group(function () {
     });
 
     Route::middleware(['permission:bulk-mail.send|campaign.create|team-campaigns.approve'])->group(function () {
+        Route::post('/api/campaigns/process-due', [CampaignController::class, 'apiProcessDueQueue'])
+            ->name('api.campaigns.process_due');
         Route::post('/api/campaign/{campaign_id}/process-queued', [CampaignController::class, 'apiProcessQueued'])
             ->name('api.campaign.process_queued');
+        Route::post('/api/campaign/{campaign_id}/queue-runner/pause', [CampaignController::class, 'apiPauseQueueRunner'])
+            ->name('api.campaign.pause_queue');
+        Route::post('/api/campaign/{campaign_id}/queue-runner/release', [CampaignController::class, 'apiReleaseQueueRunner'])
+            ->name('api.campaign.release_queue');
     });
 
     // Inbound Replies API

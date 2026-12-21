@@ -13,6 +13,36 @@ use Illuminate\Support\Facades\Schema;
 class TeamService
 {
     /**
+     * Per-instance cache of Schema::hasTable() results.
+     *
+     * @var array<string, bool>
+     */
+    protected array $tableExistsCache = [];
+
+    /**
+     * Per-instance cache of resolved teams keyed by user identifier.
+     *
+     * @var array<string, ?string>
+     */
+    protected array $userTeamCache = [];
+
+    /**
+     * Per-instance cache of managed teams keyed by user identifier.
+     *
+     * @var array<string, array<string>>
+     */
+    protected array $managedTeamsCache = [];
+
+    protected function hasTable(string $table): bool
+    {
+        if (!array_key_exists($table, $this->tableExistsCache)) {
+            $this->tableExistsCache[$table] = Schema::hasTable($table);
+        }
+
+        return $this->tableExistsCache[$table];
+    }
+
+    /**
      * Resolves the Team name for a given user.
      */
     public function resolveUserTeam(User|int|string|null $user): ?string
@@ -20,6 +50,17 @@ class TeamService
         if (!$user) {
             return null;
         }
+
+        $cacheKey = $user instanceof User
+            ? 'id:' . $user->id
+            : (is_numeric($user) ? 'id:' . (int) $user : 'str:' . (string) $user);
+
+        if (array_key_exists($cacheKey, $this->userTeamCache)) {
+            return $this->userTeamCache[$cacheKey];
+        }
+
+        // Prevent cycles if manager_id forms a loop
+        $this->userTeamCache[$cacheKey] = null;
 
         $localUser = null;
         $username = null;
@@ -43,8 +84,8 @@ class TeamService
             $email = (string) $user;
         }
 
-        $hasSfUsersTable = Schema::hasTable('salesforce_sf_users');
-        $hasStdUsersTable = Schema::hasTable('salesforce_users');
+        $hasSfUsersTable = $this->hasTable('salesforce_sf_users');
+        $hasStdUsersTable = $this->hasTable('salesforce_users');
 
         // 1. Look up in salesforce_sf_users by email, emp_code, or name
         if ($hasSfUsersTable) {
@@ -64,7 +105,7 @@ class TeamService
             ->first();
 
             if ($sfUser && !empty($sfUser->team)) {
-                return trim($sfUser->team);
+                return $this->userTeamCache[$cacheKey] = trim($sfUser->team);
             }
         }
 
@@ -87,7 +128,7 @@ class TeamService
                 $teamName = trim($sfManager->first_name);
                 $teamExists = SalesforceSfUser::where('team', $teamName)->exists();
                 if ($teamExists) {
-                    return $teamName;
+                    return $this->userTeamCache[$cacheKey] = $teamName;
                 }
             }
         }
@@ -96,7 +137,7 @@ class TeamService
         if ($hasSfUsersTable && $username) {
             $directTeam = SalesforceSfUser::where('team', $username)->first();
             if ($directTeam) {
-                return $directTeam->team;
+                return $this->userTeamCache[$cacheKey] = $directTeam->team;
             }
         }
 
@@ -106,13 +147,13 @@ class TeamService
             if ($manager) {
                 $mgrTeam = $this->resolveUserTeam($manager);
                 if ($mgrTeam) {
-                    return $mgrTeam;
+                    return $this->userTeamCache[$cacheKey] = $mgrTeam;
                 }
-                return $manager->name ?: $manager->username;
+                return $this->userTeamCache[$cacheKey] = ($manager->name ?: $manager->username);
             }
         }
 
-        return null;
+        return $this->userTeamCache[$cacheKey] = null;
     }
 
     /**
@@ -165,21 +206,29 @@ class TeamService
             return [];
         }
 
+        $cacheKey = $user instanceof User
+            ? 'id:' . $user->id
+            : (is_numeric($user) ? 'id:' . (int) $user : 'str:' . (string) $user);
+
+        if (array_key_exists($cacheKey, $this->managedTeamsCache)) {
+            return $this->managedTeamsCache[$cacheKey];
+        }
+
         $localUser = $user instanceof User ? $user : User::find($user);
         $role = $localUser ? $localUser->effectiveRoleSlug() : null;
         $username = $localUser ? $localUser->username : (string) $user;
         $email = $localUser ? $localUser->email : (string) $user;
 
-        $hasSfUsersTable = Schema::hasTable('salesforce_sf_users');
-        $hasStdUsersTable = Schema::hasTable('salesforce_users');
+        $hasSfUsersTable = $this->hasTable('salesforce_sf_users');
+        $hasStdUsersTable = $this->hasTable('salesforce_users');
 
         // Admin manages all teams
         if ($localUser && $localUser->isAdminRole()) {
             if (!$hasSfUsersTable) {
-                return [];
+                return $this->managedTeamsCache[$cacheKey] = [];
             }
 
-            return SalesforceSfUser::whereNotNull('team')
+            return $this->managedTeamsCache[$cacheKey] = SalesforceSfUser::whereNotNull('team')
                 ->where('team', '!=', '')
                 ->distinct()
                 ->pluck('team')
@@ -190,7 +239,7 @@ class TeamService
 
         // 1. Check if user maps to salesforce_users where first_name is a team in salesforce_sf_users
         if ($hasStdUsersTable && $hasSfUsersTable) {
-            $sfUsers = SalesforceUser::where(function ($q) use ($email, $username) {
+            $firstNames = SalesforceUser::where(function ($q) use ($email, $username) {
                 if ($email) {
                     $q->where('email', $email);
                 }
@@ -198,13 +247,22 @@ class TeamService
                     $q->orWhere('username', $username)
                       ->orWhere('first_name', $username);
                 }
-            })->get();
+            })
+            ->whereNotNull('first_name')
+            ->where('first_name', '!=', '')
+            ->pluck('first_name')
+            ->unique()
+            ->values()
+            ->all();
 
-            foreach ($sfUsers as $sfu) {
-                if (!empty($sfu->first_name)) {
-                    $teamExists = SalesforceSfUser::where('team', $sfu->first_name)->exists();
-                    if ($teamExists && !in_array($sfu->first_name, $managedTeams)) {
-                        $managedTeams[] = $sfu->first_name;
+            if (!empty($firstNames)) {
+                $existingTeams = SalesforceSfUser::whereIn('team', $firstNames)
+                    ->distinct()
+                    ->pluck('team')
+                    ->all();
+                foreach ($existingTeams as $team) {
+                    if (!in_array($team, $managedTeams, true)) {
+                        $managedTeams[] = $team;
                     }
                 }
             }
@@ -214,7 +272,7 @@ class TeamService
         if ($hasSfUsersTable && $username) {
             $sfTeams = SalesforceSfUser::where('team', $username)->distinct()->pluck('team')->toArray();
             foreach ($sfTeams as $t) {
-                if (!in_array($t, $managedTeams)) {
+                if (!in_array($t, $managedTeams, true)) {
                     $managedTeams[] = $t;
                 }
             }
@@ -223,7 +281,7 @@ class TeamService
         // 3. Check direct subordinates via local users table (if effective role === 'manager' or 'line_manager')
         if ($localUser && in_array($role, ['manager', 'line_manager'], true)) {
             $subordinateIds = User::where('manager_id', $localUser->id)->pluck('id')->toArray();
-            
+
             // If manager, also check recursive subordinates (e.g. users under line managers)
             if ($localUser->role === 'manager' && !empty($subordinateIds)) {
                 $subLineManagerIds = User::whereIn('id', $subordinateIds)->where('role', 'line_manager')->pluck('id')->toArray();
@@ -235,7 +293,7 @@ class TeamService
 
             foreach ($subordinateIds as $subId) {
                 $subTeam = $this->resolveUserTeam($subId);
-                if ($subTeam && !in_array($subTeam, $managedTeams)) {
+                if ($subTeam && !in_array($subTeam, $managedTeams, true)) {
                     $managedTeams[] = $subTeam;
                 }
             }
@@ -248,7 +306,7 @@ class TeamService
             }
         }
 
-        return $managedTeams;
+        return $this->managedTeamsCache[$cacheKey] = $managedTeams;
     }
 
     /**
@@ -272,16 +330,16 @@ class TeamService
     /**
      * Retrieves all team members for a manager (both local User records and SF_User__c profiles).
      */
-    public function getTeamMembersForManager(User $user): Collection
+    public function getTeamMembersForManager(User $user, ?array $precomputedTeams = null): Collection
     {
         if ($user->isAdminRole()) {
             return User::whereIn('role', ['user', 'line_manager', 'manager'])->select('id', 'username', 'emp_id', 'email', 'name', 'role')->get();
         }
 
-        $teams = $this->getManagedTeamsForUser($user);
+        $teams = $precomputedTeams ?? $this->getManagedTeamsForUser($user);
 
         // Find all SF Users in those teams
-        $hasSfUsersTable = Schema::hasTable('salesforce_sf_users') && !empty($teams);
+        $hasSfUsersTable = $this->hasTable('salesforce_sf_users') && !empty($teams);
         $sfEmails = $hasSfUsersTable ? SalesforceSfUser::whereIn('team', $teams)->whereNotNull('emp_email')->pluck('emp_email')->toArray() : [];
         $sfCodes = $hasSfUsersTable ? SalesforceSfUser::whereIn('team', $teams)->whereNotNull('emp_code')->pluck('emp_code')->toArray() : [];
         $sfNames = $hasSfUsersTable ? SalesforceSfUser::whereIn('team', $teams)->whereNotNull('name')->pluck('name')->toArray() : [];

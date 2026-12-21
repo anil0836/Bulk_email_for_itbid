@@ -380,14 +380,15 @@
 @endsection
 
 @section('extra_scripts')
-<!-- Chart.JS -->
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<!-- Leaflet Maps JS -->
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<!-- Leaflet Maps JS (async so it never blocks initial dashboard fetch) -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" async onload="if (typeof initMap === 'function') initMap();"></script>
 
 <script>
     let myMap = null;
     let markerGroup = null;
+    let pendingGeoPayload = null;
+    let statsInFlight = false;
+    let statsAbortController = null;
 
     const countryCoords = {
         // North America
@@ -662,12 +663,19 @@
     }
 
     function initMap() {
+        if (myMap || typeof L === 'undefined') return false;
         myMap = L.map('geo-map', { zoomControl: true, scrollWheelZoom: false }).setView([20, 0], 2);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             maxZoom: 18,
             attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors'
         }).addTo(myMap);
         markerGroup = L.layerGroup().addTo(myMap);
+        if (pendingGeoPayload) {
+            const payload = pendingGeoPayload;
+            pendingGeoPayload = null;
+            renderGeoData(payload.geoData, payload.unlocatedSummary, payload.defaultDispatchCountry);
+        }
+        return true;
     }
 
     function loadCampaignDropdown() {
@@ -709,24 +717,33 @@
         loadDashboardData();
     }
 
-    function loadDashboardData(resetMapBounds = true) {
+    function loadDashboardData(resetMapBounds = true, isBackgroundPoll = false) {
+        if (isBackgroundPoll && (statsInFlight || document.visibilityState === 'hidden')) {
+            return;
+        }
         if (resetMapBounds) {
             hasFittedMapBounds = false;
         }
+        if (!isBackgroundPoll && statsAbortController) {
+            statsAbortController.abort();
+        }
+        const controller = new AbortController();
+        statsAbortController = controller;
+        statsInFlight = true;
+
         const startDate = document.getElementById('start-date').value;
         const endDate = document.getElementById('end-date').value;
         const campaignId = document.getElementById('filter-campaign').value;
         const userSelect = document.getElementById('filter-user');
 
-        let url = '/api/dashboard/stats';
-        const params = [];
+        const params = ['include_charts=0'];
         if (startDate) params.push(`start_date=${encodeURIComponent(startDate)}`);
         if (endDate) params.push(`end_date=${encodeURIComponent(endDate)}`);
         if (campaignId) params.push(`campaign_id=${encodeURIComponent(campaignId)}`);
         if (userSelect && userSelect.value) params.push(`team_member_id=${encodeURIComponent(userSelect.value)}`);
-        if (params.length > 0) url += '?' + params.join('&');
+        const url = '/api/dashboard/stats?' + params.join('&');
 
-        fetch(url)
+        fetch(url, { signal: controller.signal })
             .then(res => res.json())
             .then(data => {
                 // Populate team members dropdown if present
@@ -768,7 +785,15 @@
                 renderDeviceBreakdown(data.device_breakdown);
                 renderLinkClicks(data.link_clicks);
             })
-            .catch(err => console.error("Error loading stats:", err));
+            .catch(err => {
+                if (err && err.name === 'AbortError') return;
+                console.error("Error loading stats:", err);
+            })
+            .finally(() => {
+                if (statsAbortController === controller) {
+                    statsInFlight = false;
+                }
+            });
     }
 
     function renderDeviceBreakdown(devices) {
@@ -844,7 +869,12 @@
     }
 
     function renderGeoData(geoData, unlocatedSummary = null, defaultDispatchCountry = 'India') {
-        markerGroup.clearLayers();
+        const canDrawMap = !!(markerGroup && myMap && typeof L !== 'undefined');
+        if (canDrawMap) {
+            markerGroup.clearLayers();
+        } else {
+            pendingGeoPayload = { geoData, unlocatedSummary, defaultDispatchCountry };
+        }
         const tableBody = document.getElementById('geo-table-body');
         const rows = Array.isArray(geoData) ? [...geoData] : [];
         const fallbackHubCountry = (defaultDispatchCountry || 'India').trim() || 'India';
@@ -897,43 +927,45 @@
                 </tr>
             `;
 
-            const coords = isUnresolved
-                ? (resolveLocationCoords('unresolved_local_hub', fallbackHubCountry) || countryCoords['INDIA'])
-                : resolveLocationCoords(city, country);
-            if (coords) {
-                const fillColor = resolveGeoMarkerColor(row);
-                const radius = Math.min(16, Math.max(6, Math.sqrt(Math.max(1, totalCount)) * 2.4));
-                const marker = L.circleMarker(coords, {
-                    radius: radius,
-                    fillColor: fillColor,
-                    color: '#ffffff',
-                    weight: 2,
-                    opacity: 1,
-                    fillOpacity: 0.9,
-                    dashArray: isUnresolved ? '3, 3' : null
-                });
+            if (canDrawMap) {
+                const coords = isUnresolved
+                    ? (resolveLocationCoords('unresolved_local_hub', fallbackHubCountry) || countryCoords['INDIA'])
+                    : resolveLocationCoords(city, country);
+                if (coords) {
+                    const fillColor = resolveGeoMarkerColor(row);
+                    const radius = Math.min(16, Math.max(6, Math.sqrt(Math.max(1, totalCount)) * 2.4));
+                    const marker = L.circleMarker(coords, {
+                        radius: radius,
+                        fillColor: fillColor,
+                        color: '#ffffff',
+                        weight: 2,
+                        opacity: 1,
+                        fillOpacity: 0.9,
+                        dashArray: isUnresolved ? '3, 3' : null
+                    });
 
-                const tooltipText = `${locName} • Sent/Deliv: ${delivered}, Opened: ${opens}` +
-                    (Number(row.queued_count || 0) > 0 ? `, Queued: ${row.queued_count}` : '') +
-                    ((Number(row.bounced_count || 0) + Number(row.failed_count || 0)) > 0
-                        ? `, Failed/Bounced: ${Number(row.bounced_count || 0) + Number(row.failed_count || 0)}`
-                        : '');
+                    const tooltipText = `${locName} • Sent/Deliv: ${delivered}, Opened: ${opens}` +
+                        (Number(row.queued_count || 0) > 0 ? `, Queued: ${row.queued_count}` : '') +
+                        ((Number(row.bounced_count || 0) + Number(row.failed_count || 0)) > 0
+                            ? `, Failed/Bounced: ${Number(row.bounced_count || 0) + Number(row.failed_count || 0)}`
+                            : '');
 
-                marker.bindTooltip(escapeHtml(tooltipText), { direction: 'top', offset: [0, -6] });
-                marker.bindPopup(`
-                    <div style="min-width: 175px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 2px 0;">
-                        <div style="font-weight: 600; font-size: 0.85rem; margin-bottom: 6px; color: #09090b;">${escapeHtml(locName)}</div>
-                        ${buildGeoStatusBadgesHtml(row)}
-                    </div>
-                `);
+                    marker.bindTooltip(escapeHtml(tooltipText), { direction: 'top', offset: [0, -6] });
+                    marker.bindPopup(`
+                        <div style="min-width: 175px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 2px 0;">
+                            <div style="font-weight: 600; font-size: 0.85rem; margin-bottom: 6px; color: #09090b;">${escapeHtml(locName)}</div>
+                            ${buildGeoStatusBadgesHtml(row)}
+                        </div>
+                    `);
 
-                marker.addTo(markerGroup);
-                markerBounds.push(coords);
+                    marker.addTo(markerGroup);
+                    markerBounds.push(coords);
+                }
             }
         });
         tableBody.innerHTML = html;
 
-        if (!hasFittedMapBounds && markerBounds.length > 0 && myMap) {
+        if (canDrawMap && !hasFittedMapBounds && markerBounds.length > 0 && myMap) {
             if (markerBounds.length === 1) {
                 myMap.setView(markerBounds[0], 4);
             } else {
@@ -1087,11 +1119,14 @@
             .replace(/'/g, "&#039;");
     }
 
-    window.onload = function() {
-        initMap();
+    document.addEventListener('DOMContentLoaded', function() {
         loadCampaignDropdown();
         loadDashboardData(true);
-        setInterval(() => loadDashboardData(false), 10000);
-    };
+        initMap();
+        setInterval(() => loadDashboardData(false, true), 10000);
+    });
+    window.addEventListener('load', function() {
+        initMap();
+    });
 </script>
 @endsection

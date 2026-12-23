@@ -131,6 +131,13 @@ class ReportingResetService
         }
 
         $sentStatuses = ['sent', 'delivered', 'opened', 'unsubscribed', 'bounce', 'spam_complaint'];
+        $hasBounceType = Schema::hasColumn('recipient_logs', 'bounce_type');
+        $hardBouncedExpr = $hasBounceType
+            ? "COUNT(CASE WHEN recipient_logs.delivery_status = 'bounce' AND recipient_logs.bounce_type = 'hard_bounce' THEN 1 END)"
+            : '0';
+        $softBouncedExpr = $hasBounceType
+            ? "COUNT(CASE WHEN recipient_logs.delivery_status = 'bounce' AND recipient_logs.bounce_type = 'soft_bounce' THEN 1 END)"
+            : '0';
 
         $countsRow = DB::table('recipient_logs')
             ->join('campaigns', 'recipient_logs.campaign_id', '=', 'campaigns.id')
@@ -140,6 +147,8 @@ class ReportingResetService
                 COUNT(CASE WHEN recipient_logs.delivery_status IN ('" . implode("','", $sentStatuses) . "') THEN 1 END) as total_sent,
                 COUNT(CASE WHEN recipient_logs.delivery_status = 'spam_complaint' THEN 1 END) as spam_marked,
                 COUNT(CASE WHEN recipient_logs.delivery_status = 'bounce' THEN 1 END) as bounced,
+                {$hardBouncedExpr} as hard_bounced,
+                {$softBouncedExpr} as soft_bounced,
                 COUNT(CASE WHEN recipient_logs.delivery_status = 'failed' THEN 1 END) as undelivered,
                 COUNT(CASE WHEN recipient_logs.delivery_status = 'unsubscribed' THEN 1 END) as unsubscribed
             ")
@@ -150,6 +159,8 @@ class ReportingResetService
         $totalSent = (int) ($countsRow->total_sent ?? 0);
         $spamMarked = (int) ($countsRow->spam_marked ?? 0);
         $bounced = (int) ($countsRow->bounced ?? 0);
+        $hardBounced = (int) ($countsRow->hard_bounced ?? 0);
+        $softBounced = (int) ($countsRow->soft_bounced ?? 0);
         $undelivered = (int) ($countsRow->undelivered ?? 0);
         $unsubscribed = (int) ($countsRow->unsubscribed ?? 0);
         $delivered = max(0, $totalSent - $undelivered - $bounced);
@@ -190,6 +201,8 @@ class ReportingResetService
             'opened' => $uniqueOpens,
             'unique_clicks' => $uniqueClicks,
             'bounced' => $bounced,
+            'hard_bounced' => $hardBounced,
+            'soft_bounced' => $softBounced,
             'undelivered' => $undelivered,
             'spam_marked' => $spamMarked,
             'unsubscribed' => $unsubscribed,
@@ -469,6 +482,8 @@ class ReportingResetService
             'opened' => 0,
             'unique_clicks' => 0,
             'bounced' => 0,
+            'hard_bounced' => 0,
+            'soft_bounced' => 0,
             'undelivered' => 0,
             'spam_marked' => 0,
             'unsubscribed' => 0,

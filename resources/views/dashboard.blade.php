@@ -42,6 +42,36 @@
         color: #09090b;
         line-height: 1.2;
     }
+
+    .stat-card--bounce {
+        cursor: default;
+    }
+
+    .stat-main-btn:focus-visible,
+    .bounce-dropdown-toggle:focus-visible,
+    .bounce-chip:focus-visible {
+        outline: 2px solid var(--primary-color, #4f46e5);
+        outline-offset: 2px;
+        border-radius: 4px;
+    }
+
+    .bounce-dropdown-toggle {
+        min-width: 26px;
+        min-height: 26px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.72rem;
+    }
+
+    .bounce-chip {
+        min-height: 24px;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        font-size: 0.7rem;
+        line-height: 1.1;
+    }
 </style>
 @endsection
 
@@ -97,10 +127,18 @@
                 <div
                     class="{{ $canFilterTeam ? 'col-md-1' : 'col-md-2' }}">
                     <button class="btn btn-outline-secondary w-100" id="btn-clear" onclick="clearFilters()"
-                        title="Reset Filter">
-                        <i class="bi bi-arrow-counterclockwise"></i>
+                        title="Reset Filter" aria-label="Reset Filters">
+                        <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
                     </button>
                 </div>
+            </div>
+            <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mt-3 pt-2" style="border-top: 1px solid var(--border-color); font-size: 0.78rem;">
+                <div class="text-muted" id="bounce-sync-status" aria-live="polite">
+                    Pabbly API bounce sync ready.
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-sync-bounces" onclick="syncPabblyBounces()">
+                    <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Sync Bounces from Pabbly
+                </button>
             </div>
         </div>
     </div>
@@ -135,11 +173,56 @@
                 <div class="stat-value text-indigo-600" style="color: #4f46e5;" id="stat-opened-count">0</div>
             </div>
         </div>
-        <!-- Stat 4: Bounced -->
+        <!-- Stat 4: Bounced (with Hard / Soft Bounce breakdown dropdown) -->
         <div class="col">
-            <div class="card stat-card h-100 p-3" onclick="openRecipientListModal('bounce')">
-                <div class="stat-label">Bounced</div>
-                <div class="stat-value text-rose-600" style="color: #e11d48;" id="stat-bounced">0</div>
+            <div class="card stat-card stat-card--bounce h-100 p-3">
+                <div class="d-flex align-items-start justify-content-between gap-1">
+                    <button type="button"
+                        class="btn btn-link p-0 text-start text-decoration-none flex-grow-1 stat-main-btn"
+                        onclick="openRecipientListModal('bounce')"
+                        aria-label="View all bounced recipients">
+                        <span class="stat-label d-block">Bounced</span>
+                        <span class="stat-value d-block text-rose-600" style="color: #e11d48;" id="stat-bounced">0</span>
+                    </button>
+                    <div class="dropdown">
+                        <button type="button"
+                            class="btn btn-sm btn-outline-secondary py-0 px-1 bounce-dropdown-toggle"
+                            data-bs-toggle="dropdown"
+                            aria-expanded="false"
+                            aria-label="Hard and soft bounce breakdown">
+                            <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                        </button>
+                        <ul class="dropdown-menu dropdown-menu-end shadow-sm" style="min-width: 195px; font-size: 0.82rem;">
+                            <li>
+                                <button type="button" class="dropdown-item d-flex justify-content-between align-items-center gap-3" onclick="openRecipientListModal('bounce')">
+                                    <span><i class="bi bi-arrow-return-left me-1.5" style="color: #e11d48;" aria-hidden="true"></i>All Bounced</span>
+                                    <span class="fw-semibold" id="menu-stat-bounced">0</span>
+                                </button>
+                            </li>
+                            <li>
+                                <button type="button" class="dropdown-item d-flex justify-content-between align-items-center gap-3" onclick="openRecipientListModal('hard_bounce')">
+                                    <span><i class="bi bi-x-octagon me-1.5" style="color: #e11d48;" aria-hidden="true"></i>Hard Bounce</span>
+                                    <span class="fw-semibold" style="color: #e11d48;" id="menu-stat-hard-bounced">0</span>
+                                </button>
+                            </li>
+                            <li>
+                                <button type="button" class="dropdown-item d-flex justify-content-between align-items-center gap-3" onclick="openRecipientListModal('soft_bounce')">
+                                    <span><i class="bi bi-exclamation-triangle me-1.5" style="color: #d97706;" aria-hidden="true"></i>Soft Bounce</span>
+                                    <span class="fw-semibold" style="color: #d97706;" id="menu-stat-soft-bounced">0</span>
+                                </button>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+                <div class="d-flex align-items-center flex-wrap gap-2 mt-1">
+                    <button type="button" class="btn btn-link p-0 text-decoration-none bounce-chip" style="color: #e11d48;" onclick="openRecipientListModal('hard_bounce')">
+                        Hard: <span class="fw-semibold" id="stat-hard-bounced">0</span>
+                    </button>
+                    <span class="text-muted" aria-hidden="true" style="font-size: 0.7rem;">&middot;</span>
+                    <button type="button" class="btn btn-link p-0 text-decoration-none bounce-chip" style="color: #d97706;" onclick="openRecipientListModal('soft_bounce')">
+                        Soft: <span class="fw-semibold" id="stat-soft-bounced">0</span>
+                    </button>
+                </div>
             </div>
         </div>
         <!-- Stat 5: Undelivered -->
@@ -360,10 +443,10 @@
                     <div class="table-responsive border-0" style="max-height: 400px; overflow-y: auto;">
                         <table class="table table-hover align-middle mb-0">
                             <thead>
-                                <tr>
-                                    <th class="ps-4">Recipient Email</th>
-                                    <th>Campaign Subject</th>
-                                    <th class="pe-4">Sent Timestamp</th>
+                                <tr id="recipientModalHeaderRow">
+                                    <th scope="col" class="ps-4">Recipient Email</th>
+                                    <th scope="col">Campaign Subject</th>
+                                    <th scope="col" class="pe-4">Sent Timestamp</th>
                                 </tr>
                             </thead>
                             <tbody id="recipientModalTableBody">
@@ -770,7 +853,26 @@
                 if (document.getElementById('stat-opened-count')) {
                     document.getElementById('stat-opened-count').textContent = (data.counters.opened ?? data.counters.unique_opens ?? 0).toLocaleString();
                 }
-                document.getElementById('stat-bounced').textContent = data.counters.bounced.toLocaleString();
+                const totalBounced = Number(data.counters.bounced || 0);
+                const hardBounced = Number(data.counters.hard_bounced || 0);
+                const softBounced = Number(data.counters.soft_bounced || 0);
+                document.getElementById('stat-bounced').textContent = totalBounced.toLocaleString();
+                if (document.getElementById('stat-hard-bounced')) {
+                    document.getElementById('stat-hard-bounced').textContent = hardBounced.toLocaleString();
+                }
+                if (document.getElementById('stat-soft-bounced')) {
+                    document.getElementById('stat-soft-bounced').textContent = softBounced.toLocaleString();
+                }
+                if (document.getElementById('menu-stat-bounced')) {
+                    document.getElementById('menu-stat-bounced').textContent = totalBounced.toLocaleString();
+                }
+                if (document.getElementById('menu-stat-hard-bounced')) {
+                    document.getElementById('menu-stat-hard-bounced').textContent = hardBounced.toLocaleString();
+                }
+                if (document.getElementById('menu-stat-soft-bounced')) {
+                    document.getElementById('menu-stat-soft-bounced').textContent = softBounced.toLocaleString();
+                }
+                renderBounceSyncStatus(data.pabbly_bounce_sync);
                 document.getElementById('stat-undelivered').textContent = data.counters.undelivered.toLocaleString();
                 document.getElementById('stat-spam').textContent = data.counters.spam_marked.toLocaleString();
                 if (document.getElementById('stat-unsubscribed-count')) {
@@ -1048,56 +1150,147 @@
         tableBody.innerHTML = html;
     }
 
+    function renderBounceSyncStatus(syncInfo) {
+        const el = document.getElementById('bounce-sync-status');
+        if (!el) return;
+        if (!syncInfo || !syncInfo.synced_at) {
+            el.textContent = 'Pabbly API bounce sync has not run yet. Click "Sync Bounces from Pabbly" to fetch hard & soft bounces.';
+            return;
+        }
+        const dt = new Date(syncInfo.synced_at);
+        const ts = !isNaN(dt.getTime()) ? dt.toLocaleString() : syncInfo.synced_at;
+        const pTotal = Number(syncInfo.pabbly_total_bounced || 0).toLocaleString();
+        const pHard = Number(syncInfo.pabbly_hard_bounced || 0).toLocaleString();
+        const pSoft = Number(syncInfo.pabbly_soft_bounced || 0).toLocaleString();
+        el.textContent = `Pabbly API synced: ${ts} • Account bounces: ${pTotal} (Hard: ${pHard}, Soft: ${pSoft})`;
+    }
+
+    function syncPabblyBounces() {
+        const btn = document.getElementById('btn-sync-bounces');
+        const statusEl = document.getElementById('bounce-sync-status');
+        const campaignId = document.getElementById('filter-campaign') ? document.getElementById('filter-campaign').value : '';
+        const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+        const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
+
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Syncing...';
+        }
+        if (statusEl) {
+            statusEl.textContent = 'Syncing hard and soft bounces from Pabbly API...';
+        }
+
+        fetch('/api/dashboard/sync-pabbly-bounces', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': csrfToken
+            },
+            body: JSON.stringify(campaignId ? { campaign_id: campaignId } : {})
+        })
+            .then(async res => {
+                const payload = await res.json().catch(() => ({}));
+                if (!res.ok || !payload.success) {
+                    throw new Error(payload.error || 'Sync failed.');
+                }
+                return payload;
+            })
+            .then(payload => {
+                if (statusEl) {
+                    statusEl.textContent = `Synced ${Number(payload.pabbly_fetched_bounced || 0).toLocaleString()} Pabbly bounces (Hard: ${Number(payload.pabbly_hard_bounced || 0).toLocaleString()}, Soft: ${Number(payload.pabbly_soft_bounced || 0).toLocaleString()}) • Updated ${Number(payload.logs_updated || 0).toLocaleString()} log(s).`;
+                }
+                loadDashboardData(false);
+            })
+            .catch(err => {
+                console.error('Bounce sync error:', err);
+                if (statusEl) {
+                    statusEl.textContent = `Bounce sync error: ${err.message || 'Unable to reach Pabbly API.'}`;
+                }
+            })
+            .finally(() => {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Sync Bounces from Pabbly';
+                }
+            });
+    }
+
     function openRecipientListModal(statusType) {
         const startDate = document.getElementById('start-date').value;
         const endDate = document.getElementById('end-date').value;
         const campaignId = document.getElementById('filter-campaign').value;
         const userSelect = document.getElementById('filter-user');
-        
-        let url = `/api/dashboard/recipient-list?status=${statusType}`;
+        const isBounceView = ['bounce', 'hard_bounce', 'soft_bounce'].includes(statusType);
+        const colSpan = isBounceView ? 4 : 3;
+
+        const headerRow = document.getElementById('recipientModalHeaderRow');
+        if (headerRow) {
+            headerRow.innerHTML = isBounceView
+                ? '<th scope="col" class="ps-4">Recipient Email</th><th scope="col">Campaign Subject</th><th scope="col">Bounce Type / Reason</th><th scope="col" class="pe-4">Timestamp</th>'
+                : '<th scope="col" class="ps-4">Recipient Email</th><th scope="col">Campaign Subject</th><th scope="col" class="pe-4">Sent Timestamp</th>';
+        }
+
+        let url = `/api/dashboard/recipient-list?status=${encodeURIComponent(statusType)}`;
         if (startDate) url += `&start_date=${encodeURIComponent(startDate)}`;
         if (endDate) url += `&end_date=${encodeURIComponent(endDate)}`;
         if (campaignId) url += `&campaign_id=${encodeURIComponent(campaignId)}`;
         if (userSelect && userSelect.value) url += `&team_member_id=${encodeURIComponent(userSelect.value)}`;
-        
+
         const labels = {
             'triggered': 'Total Emails Triggered (All Dispatches)',
             'queued': 'Total Mail Queued (Pending Dispatch)',
             'total': 'Total Attempted Dispatches',
             'delivered': 'Delivered Recipient Inboxes',
             'opened': 'Opened Recipient Inboxes',
-            'bounce': 'Bounced Recipient Addresses',
+            'bounce': 'All Bounced Recipient Addresses',
+            'hard_bounce': 'Hard Bounced Recipient Addresses',
+            'soft_bounce': 'Soft Bounced Recipient Addresses',
             'failed': 'Undelivered (SMTP Errors)',
             'spam': 'Spam Complaints',
             'unsubscribed': 'Unsubscribed Recipients'
         };
-        
+
         document.getElementById('recipientModalTitle').innerText = labels[statusType] || 'Recipient Emails';
         const tbody = document.getElementById('recipientModalTableBody');
-        tbody.innerHTML = '<tr><td colspan="3" class="text-center py-4 text-muted">Fetching email list...</td></tr>';
-        
+        tbody.innerHTML = `<tr><td colspan="${colSpan}" class="text-center py-4 text-muted">Fetching email list...</td></tr>`;
+
         const myModal = new bootstrap.Modal(document.getElementById('recipientListModal'));
         myModal.show();
-        
+
         fetch(url)
             .then(res => res.json())
             .then(data => {
-                if (data.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="3" class="text-center py-4 text-muted">No recipients matching this status.</td></tr>';
+                if (!Array.isArray(data) || data.length === 0) {
+                    tbody.innerHTML = `<tr><td colspan="${colSpan}" class="text-center py-4 text-muted">No recipients matching this status.</td></tr>`;
                     return;
                 }
-                
+
                 let html = '';
                 data.forEach(r => {
-                    const dateStr = r.sent_at 
-                        ? new Date(r.sent_at).toLocaleString() 
-                        : (r.created_at ? new Date(r.created_at).toLocaleString() : 'Queued');
-                    
+                    const tsRaw = isBounceView ? (r.bounced_at || r.sent_at || r.created_at) : (r.sent_at || r.created_at);
+                    const dateStr = tsRaw ? new Date(tsRaw).toLocaleString() : 'Queued';
+
+                    let bounceCell = '';
+                    if (isBounceView) {
+                        const bt = String(r.bounce_type || '').toLowerCase();
+                        const badge = bt === 'hard_bounce'
+                            ? '<span class="badge bg-danger-soft" style="color: #e11d48;">Hard Bounce</span>'
+                            : (bt === 'soft_bounce'
+                                ? '<span class="badge bg-warning-soft" style="color: #d97706;">Soft Bounce</span>'
+                                : '<span class="badge bg-secondary-soft">Bounced</span>');
+                        const reason = r.error_message
+                            ? `<div class="text-muted mt-1" style="font-size: 0.72rem;">${escapeHtml(r.error_message)}</div>`
+                            : '';
+                        bounceCell = `<td>${badge}${reason}</td>`;
+                    }
+
                     html += `
                         <tr>
                             <td class="ps-4 fw-medium text-zinc-900">${escapeHtml(r.email)}</td>
                             <td class="text-zinc-700">${escapeHtml(r.campaign_subject)}</td>
-                            <td class="pe-4 text-zinc-500">${dateStr}</td>
+                            ${bounceCell}
+                            <td class="pe-4 text-zinc-500">${escapeHtml(dateStr)}</td>
                         </tr>
                     `;
                 });
@@ -1105,7 +1298,7 @@
             })
             .catch(err => {
                 console.error("Error loading recipients modal:", err);
-                tbody.innerHTML = '<tr><td colspan="3" class="text-center py-4 text-danger">Failed to load emails.</td></tr>';
+                tbody.innerHTML = `<tr><td colspan="${colSpan}" class="text-center py-4 text-danger">Failed to load emails.</td></tr>`;
             });
     }
 

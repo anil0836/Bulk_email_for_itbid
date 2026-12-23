@@ -339,6 +339,120 @@ class PabblyService
     }
 
     /**
+     * Determine whether an identifier looks like a real Pabbly MongoDB campaign ID (24 hex chars).
+     */
+    public function isRealPabblyCampaignId(?string $id): bool
+    {
+        $clean = trim((string) $id);
+        return $clean !== '' && (bool) preg_match('/^[a-f0-9]{24}$/i', $clean);
+    }
+
+    /**
+     * Normalize a Pabbly bounce type string or reason into 'hard_bounce' or 'soft_bounce'.
+     */
+    public function normalizeBounceType(?string $rawType, ?string $reason = null, ?string $fallback = null): ?string
+    {
+        $type = strtolower(trim((string) $rawType));
+        if ($type !== '') {
+            if (str_contains($type, 'soft') || in_array($type, ['transient', 'temporary', 'temp', 'deferred'], true)) {
+                return 'soft_bounce';
+            }
+            if (str_contains($type, 'hard') || in_array($type, ['permanent', 'perm'], true)) {
+                return 'hard_bounce';
+            }
+        }
+
+        $reasonLower = strtolower(trim((string) $reason));
+        if ($reasonLower !== '') {
+            $softIndicators = [
+                'quota', 'mailbox full', 'over quota', 'soft', 'temporary', 'temp',
+                'greylist', 'rate limit', 'throttl', 'ip-blacklist', 'blacklist',
+                'try again', 'policy', 'deferred', '450', '451', '452', '421',
+            ];
+            foreach ($softIndicators as $indicator) {
+                if (str_contains($reasonLower, $indicator)) {
+                    return 'soft_bounce';
+                }
+            }
+
+            $hardIndicators = [
+                'bad-mailbox', 'bad mailbox', 'bad-domain', 'bad domain', 'invalid',
+                'user unknown', 'unknown user', 'no such user', 'does not exist',
+                'recipient rejected', 'address rejected', 'inactive', 'disabled',
+                'hard', '550', '551', '552', '553', '554', '5.1.1', '5.1.2',
+            ];
+            foreach ($hardIndicators as $indicator) {
+                if (str_contains($reasonLower, $indicator)) {
+                    return 'hard_bounce';
+                }
+            }
+        }
+
+        return $fallback;
+    }
+
+    /**
+     * Extract structured bounce metrics and reason details from a GET /campaigns/{id} API response.
+     *
+     * Note: Pabbly API v2 commonly returns totalStats.bounced = 0 even when
+     * totalStats.hardBounced or totalStats.softBounced is >= 1.
+     */
+    public function extractCampaignBounceInfo(?array $campaignResponse): ?array
+    {
+        if (!is_array($campaignResponse)) {
+            return null;
+        }
+
+        $data = $campaignResponse['data'] ?? $campaignResponse;
+        if (!is_array($data)) {
+            return null;
+        }
+
+        $stats = is_array($data['totalStats'] ?? null) ? $data['totalStats'] : [];
+        $hardBounced = (int) ($stats['hardBounced'] ?? $stats['hard_bounced'] ?? 0);
+        $softBounced = (int) ($stats['softBounced'] ?? $stats['soft_bounced'] ?? 0);
+        $genericBounced = (int) ($stats['bounced'] ?? 0);
+        $totalBounced = max($genericBounced, $hardBounced + $softBounced);
+
+        $reasonParts = [];
+        $reasonStats = $data['bounceReasonStats'] ?? [];
+        if (is_array($reasonStats)) {
+            foreach ($reasonStats as $entry) {
+                if (is_array($entry) && !empty($entry['reason'])) {
+                    $reasonParts[] = trim((string) $entry['reason']);
+                } elseif (is_string($entry) && trim($entry) !== '') {
+                    $reasonParts[] = trim($entry);
+                }
+            }
+        }
+        $reason = !empty($reasonParts) ? implode(', ', array_unique($reasonParts)) : null;
+
+        $bounceType = null;
+        if ($hardBounced > 0) {
+            $bounceType = 'hard_bounce';
+        } elseif ($softBounced > 0) {
+            $bounceType = 'soft_bounce';
+        } elseif ($genericBounced > 0) {
+            $bounceType = $this->normalizeBounceType(null, $reason);
+        }
+
+        return [
+            'is_bounced' => $totalBounced > 0,
+            'total_bounced' => $totalBounced,
+            'hard_bounced' => $hardBounced,
+            'soft_bounced' => $softBounced,
+            'bounce_type' => $bounceType,
+            'reason' => $reason,
+            'delivered' => (int) ($stats['delivered'] ?? 0),
+            'failed' => (int) ($stats['failed'] ?? 0),
+            'opened' => (int) ($stats['opened'] ?? 0),
+            'spam_complaints' => (int) ($stats['spamComplaints'] ?? $stats['spam_complaints'] ?? 0),
+            'unsubscribed' => (int) ($stats['unsubscribed'] ?? 0),
+            'updated_at' => $data['updatedAt'] ?? null,
+        ];
+    }
+
+    /**
      * Get campaign details and delivery statistics from Pabbly API.
      */
     public function getCampaignDetails(string $pabblyCampaignId): ?array
@@ -351,7 +465,7 @@ class PabblyService
             $response = Http::withHeaders([
                 'Authorization' => 'Bearer ' . $this->apiKey,
                 'Accept' => 'application/json',
-            ])->timeout(15)->get("{$this->baseUrl}/campaigns/{$pabblyCampaignId}");
+            ])->connectTimeout(10)->timeout(15)->get("{$this->baseUrl}/campaigns/{$pabblyCampaignId}");
 
             if ($response->successful()) {
                 return $response->json();
@@ -366,9 +480,9 @@ class PabblyService
     }
 
     /**
-     * Get subscriber statistics and engagement from Pabbly API.
+     * Get subscriber overview statistics (subscribed, unsubscribed, bounced, spam) from Pabbly API v2.
      */
-    public function getSubscriberStats(string $subscriberIdOrEmail): ?array
+    public function getSubscriberOverviewStats(): ?array
     {
         if (empty($this->apiKey)) {
             return null;
@@ -378,7 +492,180 @@ class PabblyService
             $response = Http::withHeaders([
                 'Authorization' => 'Bearer ' . $this->apiKey,
                 'Accept' => 'application/json',
-            ])->timeout(15)->get("{$this->baseUrl}/subscribers/{$subscriberIdOrEmail}");
+            ])->connectTimeout(10)->timeout(15)->get("{$this->baseUrl}/subscribers/stats");
+
+            if ($response->successful()) {
+                return $response->json();
+            }
+
+            Log::warning("[PabblyService] getSubscriberOverviewStats returned status {$response->status()}: " . $response->body());
+            return null;
+        } catch (Exception $e) {
+            Log::error("[PabblyService] getSubscriberOverviewStats exception: " . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Fetch a single page of bounced subscribers (including bounceType: hard_bounce | soft_bounce).
+     */
+    public function getBouncedSubscribersPage(int $page = 1, int $limit = 100): ?array
+    {
+        if (empty($this->apiKey)) {
+            return null;
+        }
+
+        $safePage = max(1, $page);
+        $safeLimit = max(1, min(100, $limit));
+
+        try {
+            $response = Http::withHeaders([
+                'Authorization' => 'Bearer ' . $this->apiKey,
+                'Accept' => 'application/json',
+            ])->connectTimeout(10)->timeout(20)->get("{$this->baseUrl}/subscribers", [
+                'status' => 'bounced',
+                'page' => $safePage,
+                'limit' => $safeLimit,
+            ]);
+
+            if ($response->successful()) {
+                return $response->json();
+            }
+
+            Log::warning("[PabblyService] getBouncedSubscribersPage({$safePage}) returned status {$response->status()}: " . $response->body());
+            return null;
+        } catch (Exception $e) {
+            Log::error("[PabblyService] getBouncedSubscribersPage({$safePage}) exception: " . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Fetch all bounced subscribers across paginated responses from Pabbly API v2.
+     *
+     * @return array{subscribers: array<string, array>, complete: bool, pages_fetched: int, total_items: int, hard_count: int, soft_count: int, unknown_count: int}
+     */
+    public function getAllBouncedSubscribers(int $maxPages = 50, int $limit = 100): array
+    {
+        $byEmail = [];
+        $pagesFetched = 0;
+        $totalItems = 0;
+        $complete = true;
+
+        $maxPages = max(1, $maxPages);
+
+        for ($page = 1; $page <= $maxPages; $page++) {
+            $response = $this->getBouncedSubscribersPage($page, $limit);
+            if (!is_array($response) || !isset($response['data'])) {
+                $complete = false;
+                break;
+            }
+
+            $pagesFetched++;
+            $data = $response['data'];
+            $subscribers = is_array($data['subscribers'] ?? null) ? $data['subscribers'] : [];
+            $pagination = is_array($data['pagination'] ?? null) ? $data['pagination'] : [];
+
+            if (isset($pagination['totalItems'])) {
+                $totalItems = (int) $pagination['totalItems'];
+            }
+
+            foreach ($subscribers as $sub) {
+                if (!is_array($sub)) {
+                    continue;
+                }
+                $email = strtolower(trim((string) ($sub['email'] ?? '')));
+                if ($email === '') {
+                    continue;
+                }
+
+                $rawBounceType = $sub['bounceType'] ?? $sub['bounce_type'] ?? null;
+                $rawReason = is_array($sub['suppressionDetail'] ?? null)
+                    ? ($sub['suppressionDetail']['reason'] ?? null)
+                    : null;
+                $normalizedType = $this->normalizeBounceType($rawBounceType, $rawReason);
+                $updatedAt = (is_array($sub['suppressionDetail'] ?? null) ? ($sub['suppressionDetail']['updatedAt'] ?? null) : null)
+                    ?? ($sub['updatedAt'] ?? null)
+                    ?? ($sub['createdAt'] ?? null);
+
+                $candidate = [
+                    'subscriber_id' => $sub['_id'] ?? $sub['id'] ?? null,
+                    'email' => $email,
+                    'status' => strtolower(trim((string) ($sub['status'] ?? 'bounced'))),
+                    'bounce_type' => $normalizedType,
+                    'raw_bounce_type' => $rawBounceType,
+                    'is_suppressed' => (bool) ($sub['isSuppressed'] ?? true),
+                    'suppression_detail' => is_array($sub['suppressionDetail'] ?? null) ? $sub['suppressionDetail'] : null,
+                    'updated_at' => $updatedAt,
+                    'total_sent' => (int) ($sub['totalSent'] ?? 0),
+                    'total_delivered' => (int) ($sub['totalDelivered'] ?? 0),
+                    'total_opens' => (int) ($sub['totalOpens'] ?? 0),
+                ];
+
+                // If duplicate email appears, keep hard_bounce over soft_bounce or newer updated_at
+                if (!isset($byEmail[$email])) {
+                    $byEmail[$email] = $candidate;
+                } else {
+                    $existing = $byEmail[$email];
+                    if ($existing['bounce_type'] !== 'hard_bounce' && $candidate['bounce_type'] === 'hard_bounce') {
+                        $byEmail[$email] = $candidate;
+                    }
+                }
+            }
+
+            $hasNext = (bool) ($pagination['hasNextPage'] ?? false);
+            $totalPages = (int) ($pagination['totalPages'] ?? 0);
+
+            if (empty($subscribers)) {
+                break;
+            }
+            if (!$hasNext && ($totalPages === 0 || $page >= $totalPages)) {
+                break;
+            }
+            if ($page === $maxPages) {
+                $complete = false;
+            }
+        }
+
+        $hardCount = 0;
+        $softCount = 0;
+        $unknownCount = 0;
+        foreach ($byEmail as $row) {
+            if ($row['bounce_type'] === 'hard_bounce') {
+                $hardCount++;
+            } elseif ($row['bounce_type'] === 'soft_bounce') {
+                $softCount++;
+            } else {
+                $unknownCount++;
+            }
+        }
+
+        return [
+            'subscribers' => $byEmail,
+            'complete' => $complete,
+            'pages_fetched' => $pagesFetched,
+            'total_items' => max($totalItems, count($byEmail)),
+            'hard_count' => $hardCount,
+            'soft_count' => $softCount,
+            'unknown_count' => $unknownCount,
+        ];
+    }
+
+    /**
+     * Get subscriber statistics and engagement from Pabbly API.
+     */
+    public function getSubscriberStats(string $subscriberIdOrEmail): ?array
+    {
+        if (empty($this->apiKey)) {
+            return null;
+        }
+
+        try {
+            $encoded = rawurlencode(trim($subscriberIdOrEmail));
+            $response = Http::withHeaders([
+                'Authorization' => 'Bearer ' . $this->apiKey,
+                'Accept' => 'application/json',
+            ])->connectTimeout(10)->timeout(15)->get("{$this->baseUrl}/subscribers/{$encoded}");
 
             if ($response->successful()) {
                 return $response->json();

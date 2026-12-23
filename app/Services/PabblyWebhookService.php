@@ -82,8 +82,10 @@ class PabblyWebhookService
             'link_clicked', 'email_clicked', 'clicked', 'click' =>
                 $this->handleClicked($email, $campaignId, $messageId, $payload),
 
-            'email_bounced', 'bounced', 'bounce' =>
-                $this->handleBounce($email, $campaignId, $messageId, $payload),
+            'email_bounced', 'bounced', 'bounce',
+            'hard_bounce', 'hard_bounced', 'email_hard_bounced', 'email_hard_bounce', 'bounce_hard',
+            'soft_bounce', 'soft_bounced', 'email_soft_bounced', 'email_soft_bounce', 'bounce_soft' =>
+                $this->handleBounce($email, $campaignId, $messageId, $payload, $eventType),
 
             default => [
                 'success' => true,
@@ -547,29 +549,81 @@ class PabblyWebhookService
     }
 
     /**
-     * Bounce Handler.
+     * Bounce Handler (supports hard_bounce, soft_bounce, and generic bounce payloads).
      */
-    protected function handleBounce(?string $email, ?string $campaignId, ?string $messageId, array $payload): array
+    protected function handleBounce(?string $email, ?string $campaignId, ?string $messageId, array $payload, string $eventType = 'bounce'): array
     {
         $resolved = $this->resolveTargetLog($email, $campaignId, $messageId, $payload);
         $log = $resolved['log'];
-        $reason = (string) ($payload['data']['reason'] ?? ($payload['reason'] ?? 'Bounced via Pabbly'));
-        $bounceType = strtolower((string) ($payload['data']['bounce_type'] ?? $payload['bounce_type'] ?? $payload['data']['type'] ?? 'hard'));
-        $externalEventId = $payload['event_id'] ?? $payload['id'] ?? null;
 
-        if ($log && !in_array($log->delivery_status, ['bounce', 'unsubscribed', 'spam_complaint'])) {
-            $log->update([
-                'delivery_status' => 'bounce',
-                'error_message' => $reason,
-            ]);
+        $reason = (string) (
+            $payload['data']['reason']
+            ?? $payload['reason']
+            ?? $payload['data']['bounce_reason']
+            ?? $payload['bounce_reason']
+            ?? (is_array($payload['data']['bounceReasonStats'] ?? null) ? ($payload['data']['bounceReasonStats'][0]['reason'] ?? null) : null)
+            ?? $payload['data']['description']
+            ?? 'Bounced via Pabbly'
+        );
+
+        $bounceType = $this->resolveWebhookBounceType($eventType, $payload, $reason);
+        $externalEventId = $payload['event_id'] ?? $payload['id'] ?? null;
+        $hasBounceType = Schema::hasColumn('recipient_logs', 'bounce_type');
+        $hasBouncedAt = Schema::hasColumn('recipient_logs', 'bounced_at');
+
+        $eventTime = $payload['timestamp']
+            ?? $payload['occurred_at']
+            ?? $payload['event_time']
+            ?? ($payload['data']['timestamp'] ?? $payload['data']['occurred_at'] ?? null);
+        $bouncedAt = Carbon::now('UTC');
+        if (!empty($eventTime)) {
+            try {
+                $bouncedAt = Carbon::parse((string) $eventTime)->setTimezone('UTC');
+            } catch (\Throwable) {
+                $bouncedAt = Carbon::now('UTC');
+            }
+        }
+
+        if ($log && !in_array($log->delivery_status, ['unsubscribed', 'spam_complaint'], true)) {
+            $updates = [];
+
+            if ($log->delivery_status !== 'bounce') {
+                $updates['delivery_status'] = 'bounce';
+                $updates['error_message'] = $reason;
+                if ($hasBounceType) {
+                    $updates['bounce_type'] = $bounceType;
+                }
+                if ($hasBouncedAt) {
+                    $updates['bounced_at'] = $bouncedAt;
+                }
+            } else {
+                // Allow backfilling bounce_type or upgrading soft_bounce -> hard_bounce.
+                if ($hasBounceType && ($log->bounce_type === null || ($log->bounce_type === 'soft_bounce' && $bounceType === 'hard_bounce'))) {
+                    $updates['bounce_type'] = $bounceType;
+                }
+                if ($hasBouncedAt && $log->bounced_at === null) {
+                    $updates['bounced_at'] = $bouncedAt;
+                }
+                if ($reason !== 'Bounced via Pabbly' && (empty($log->error_message) || str_contains((string) $log->error_message, '(Pabbly API)'))) {
+                    $updates['error_message'] = $reason;
+                }
+            }
+
+            if (!empty($updates)) {
+                $log->update($updates);
+            }
         }
 
         // Enforce bounce suppression for hard bounces and delayed historical bounce events without recreating reporting rows.
-        if (!empty($email) && ($resolved['is_historical'] || $bounceType !== 'soft')) {
+        if (!empty($email) && ($resolved['is_historical'] || $bounceType !== 'soft_bounce')) {
             $suppressionCampaignId = $log?->campaign_id ?: (!$resolved['is_historical'] ? $campaignId : null);
+            $suppressionReason = $bounceType === 'hard_bounce'
+                ? 'Hard Bounce: ' . $reason
+                : 'Bounced: ' . $reason;
+
             $this->suppressionService->suppress(
                 email: $email,
-                reason: 'Bounced: ' . $reason,
+                reason: $suppressionReason,
                 source: 'pabbly_webhook',
                 campaignId: $suppressionCampaignId,
                 messageId: $messageId,
@@ -578,17 +632,61 @@ class PabblyWebhookService
             );
         }
 
-        Log::warning("[PABBLY WEBHOOK] Bounced: {$email}", [
+        Log::warning("[PABBLY WEBHOOK] Bounced ({$bounceType}): {$email}", [
             'campaign_id' => $campaignId,
             'message_id' => $messageId,
+            'bounce_type' => $bounceType,
             'historical' => $resolved['is_historical'],
         ]);
 
         return [
             'success' => true,
             'event' => 'bounce',
+            'bounce_type' => $bounceType,
             'email' => $email,
             'historical_suppression_only' => $resolved['is_historical'] && !$log,
         ];
+    }
+
+    /**
+     * Resolve webhook bounce classification into 'hard_bounce' or 'soft_bounce'.
+     */
+    protected function resolveWebhookBounceType(string $eventType, array $payload, string $reason): string
+    {
+        $pabblyService = app(PabblyService::class);
+
+        if (str_contains($eventType, 'soft')) {
+            return 'soft_bounce';
+        }
+        if (str_contains($eventType, 'hard')) {
+            return 'hard_bounce';
+        }
+
+        $totalStats = $payload['data']['totalStats'] ?? $payload['totalStats'] ?? null;
+        if (is_array($totalStats)) {
+            if ((int) ($totalStats['hardBounced'] ?? $totalStats['hard_bounced'] ?? 0) > 0) {
+                return 'hard_bounce';
+            }
+            if ((int) ($totalStats['softBounced'] ?? $totalStats['soft_bounced'] ?? 0) > 0) {
+                return 'soft_bounce';
+            }
+        }
+
+        $rawType = $payload['data']['bounce_type']
+            ?? $payload['data']['bounceType']
+            ?? $payload['data']['subscriber']['bounceType']
+            ?? $payload['data']['subscriber']['bounce_type']
+            ?? $payload['bounce_type']
+            ?? $payload['bounceType']
+            ?? $payload['data']['bounce_category']
+            ?? $payload['bounce_category']
+            ?? $payload['data']['type']
+            ?? null;
+
+        return $pabblyService->normalizeBounceType(
+            is_string($rawType) ? $rawType : null,
+            $reason,
+            'hard_bounce'
+        ) ?? 'hard_bounce';
     }
 }

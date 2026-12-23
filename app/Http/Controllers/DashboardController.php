@@ -20,6 +20,7 @@ class DashboardController extends Controller
      * @var array<string, bool>
      */
     protected array $tableExistsCache = [];
+    protected array $columnExistsCache = [];
 
     /**
      * Check whether a table exists, memoized on this controller instance.
@@ -31,6 +32,19 @@ class DashboardController extends Controller
         }
 
         return $this->tableExistsCache[$table];
+    }
+
+    /**
+     * Check whether a column exists on a table, memoized on this controller instance.
+     */
+    protected function hasColumn(string $table, string $column): bool
+    {
+        $key = "{$table}.{$column}";
+        if (!array_key_exists($key, $this->columnExistsCache)) {
+            $this->columnExistsCache[$key] = $this->hasTable($table) && Schema::hasColumn($table, $column);
+        }
+
+        return $this->columnExistsCache[$key];
     }
 
     /**
@@ -167,8 +181,9 @@ class DashboardController extends Controller
         $sentStatuses = ['sent', 'delivered', 'opened', 'unsubscribed', 'bounce', 'spam_complaint'];
         $hasOpensTable = $this->hasTable('recipient_opens');
         $hasClicksTable = $this->hasTable('recipient_clicks');
+        $hasBounceTypeCol = $this->hasColumn('recipient_logs', 'bounce_type');
 
-        // 1. Core counters (including unique opens in a single pass)
+        // 1. Core counters (including unique opens and hard/soft bounces in a single pass)
         $baseLogQuery = DB::table('recipient_logs')
             ->join('campaigns', 'recipient_logs.campaign_id', '=', 'campaigns.id');
         $applyFilters($baseLogQuery);
@@ -176,6 +191,12 @@ class DashboardController extends Controller
         $uniqueOpensExpr = $hasOpensTable
             ? "COUNT(CASE WHEN recipient_logs.delivery_status = 'opened' OR EXISTS (SELECT 1 FROM recipient_opens WHERE recipient_opens.recipient_log_id = recipient_logs.id) THEN 1 END)"
             : "COUNT(CASE WHEN recipient_logs.delivery_status = 'opened' THEN 1 END)";
+        $hardBouncedExpr = $hasBounceTypeCol
+            ? "COUNT(CASE WHEN recipient_logs.delivery_status = 'bounce' AND recipient_logs.bounce_type = 'hard_bounce' THEN 1 END)"
+            : '0';
+        $softBouncedExpr = $hasBounceTypeCol
+            ? "COUNT(CASE WHEN recipient_logs.delivery_status = 'bounce' AND recipient_logs.bounce_type = 'soft_bounce' THEN 1 END)"
+            : '0';
 
         $countsRow = (clone $baseLogQuery)->selectRaw("
             COUNT(CASE WHEN recipient_logs.delivery_status IN ('sent', 'delivered', 'opened', 'unsubscribed', 'bounce', 'spam_complaint', 'failed') THEN 1 END) as total_triggered,
@@ -184,6 +205,8 @@ class DashboardController extends Controller
             COUNT(CASE WHEN recipient_logs.delivery_status IN ('sent', 'delivered', 'opened', 'unsubscribed') THEN 1 END) as delivered,
             COUNT(CASE WHEN recipient_logs.delivery_status = 'spam_complaint' THEN 1 END) as spam_marked,
             COUNT(CASE WHEN recipient_logs.delivery_status = 'bounce' THEN 1 END) as bounced,
+            {$hardBouncedExpr} as hard_bounced,
+            {$softBouncedExpr} as soft_bounced,
             COUNT(CASE WHEN recipient_logs.delivery_status = 'failed' THEN 1 END) as undelivered,
             COUNT(CASE WHEN recipient_logs.delivery_status = 'opened' THEN 1 END) as opened,
             COUNT(CASE WHEN recipient_logs.delivery_status = 'unsubscribed' THEN 1 END) as unsubscribed,
@@ -195,6 +218,8 @@ class DashboardController extends Controller
         $totalSent = (int) ($countsRow->total_sent ?? 0);
         $spamMarked = (int) ($countsRow->spam_marked ?? 0);
         $bounced = (int) ($countsRow->bounced ?? 0);
+        $hardBounced = (int) ($countsRow->hard_bounced ?? 0);
+        $softBounced = (int) ($countsRow->soft_bounced ?? 0);
         $undelivered = (int) ($countsRow->undelivered ?? 0);
         $unsubscribed = (int) ($countsRow->unsubscribed ?? 0);
         $uniqueOpens = (int) ($countsRow->unique_opens ?? 0);
@@ -215,6 +240,7 @@ class DashboardController extends Controller
         $openRate = $delivered > 0 ? round(($uniqueOpens / $delivered) * 100, 2) : ($totalSent > 0 ? round(($uniqueOpens / $totalSent) * 100, 2) : 0.0);
         $clickRate = $delivered > 0 ? round(($uniqueClicks / $delivered) * 100, 2) : ($totalSent > 0 ? round(($uniqueClicks / $totalSent) * 100, 2) : 0.0);
         $unsubRate = $totalSent > 0 ? round(($unsubscribed / $totalSent) * 100, 2) : 0.0;
+        $bounceRate = $totalSent > 0 ? round(($bounced / $totalSent) * 100, 2) : 0.0;
 
         $counters = [
             'total_triggered' => $totalTriggered,
@@ -223,6 +249,9 @@ class DashboardController extends Controller
             'delivered' => $delivered,
             'spam_marked' => $spamMarked,
             'bounced' => $bounced,
+            'hard_bounced' => $hardBounced,
+            'soft_bounced' => $softBounced,
+            'bounce_rate' => $bounceRate,
             'undelivered' => $undelivered,
             'opened' => $uniqueOpens,
             'unsubscribed' => $unsubscribed,
@@ -351,6 +380,7 @@ class DashboardController extends Controller
             'device_breakdown' => $deviceBreakdown,
             'team_members' => $teamMembers,
             'user_role' => $role,
+            'pabbly_bounce_sync' => app(\App\Services\PabblyBounceSyncService::class)->getLastSyncSummary(),
         ]);
     }
 
@@ -384,6 +414,9 @@ class DashboardController extends Controller
             $query->where('campaigns.created_at', '>=', $resetUtc->format('Y-m-d H:i:s'));
         }
 
+        $hasBounceTypeCol = $this->hasColumn('recipient_logs', 'bounce_type');
+        $hasBouncedAtCol = $this->hasColumn('recipient_logs', 'bounced_at');
+
         // Status condition
         if ($statusType === 'triggered') {
             $query->whereIn('recipient_logs.delivery_status', ['sent', 'delivered', 'opened', 'unsubscribed', 'bounce', 'spam_complaint', 'failed']);
@@ -395,6 +428,20 @@ class DashboardController extends Controller
             $query->whereIn('recipient_logs.delivery_status', ['sent', 'delivered', 'opened', 'unsubscribed']);
         } elseif ($statusType === 'bounce') {
             $query->where('recipient_logs.delivery_status', 'bounce');
+        } elseif ($statusType === 'hard_bounce') {
+            $query->where('recipient_logs.delivery_status', 'bounce');
+            if ($hasBounceTypeCol) {
+                $query->where('recipient_logs.bounce_type', 'hard_bounce');
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        } elseif ($statusType === 'soft_bounce') {
+            $query->where('recipient_logs.delivery_status', 'bounce');
+            if ($hasBounceTypeCol) {
+                $query->where('recipient_logs.bounce_type', 'soft_bounce');
+            } else {
+                $query->whereRaw('1 = 0');
+            }
         } elseif ($statusType === 'failed') {
             $query->where('recipient_logs.delivery_status', 'failed');
         } elseif ($statusType === 'spam') {
@@ -448,12 +495,60 @@ class DashboardController extends Controller
             $query->where('campaigns.user_id', $userId);
         }
 
+        $selectCols = [
+            'recipient_logs.email',
+            'recipient_logs.salesforce_record_id',
+            'recipient_logs.delivery_status',
+            $hasBounceTypeCol ? 'recipient_logs.bounce_type' : DB::raw('NULL as bounce_type'),
+            $hasBouncedAtCol ? 'recipient_logs.bounced_at' : DB::raw('NULL as bounced_at'),
+            'recipient_logs.error_message',
+            'recipient_logs.sent_at',
+            'recipient_logs.created_at',
+            'campaigns.subject as campaign_subject',
+        ];
+
         $recipients = $query
-            ->select('recipient_logs.email', 'recipient_logs.salesforce_record_id', 'recipient_logs.sent_at', 'recipient_logs.created_at', 'campaigns.subject as campaign_subject')
+            ->select($selectCols)
             ->orderByRaw('COALESCE(recipient_logs.sent_at, recipient_logs.created_at) desc')
             ->get();
 
         return response()->json($recipients);
+    }
+
+    /**
+     * Trigger an on-demand Pabbly API v2 hard/soft bounce synchronization from the dashboard.
+     */
+    public function apiSyncPabblyBounces(Request $request)
+    {
+        $user = Auth::user() ?: User::find(session('user_id'));
+        if (!$user) {
+            return response()->json(['error' => 'Unauthorized'], 401);
+        }
+        if (!$user->can('dashboard.view')) {
+            return response()->json(['error' => 'Unauthorized. View Dashboard permission required.'], 403);
+        }
+
+        $campaignId = $request->input('campaign_id');
+        if (!empty($campaignId)) {
+            $campaignId = trim((string) $campaignId);
+            if (!Campaign::accessibleBy($user)->where('id', $campaignId)->exists()) {
+                return response()->json(['error' => 'Campaign not found or unauthorized.'], 403);
+            }
+        } else {
+            $campaignId = null;
+        }
+
+        $checkCampaigns = $campaignId ? 50 : 25;
+        $result = app(\App\Services\PabblyBounceSyncService::class)->sync(
+            campaignId: $campaignId,
+            maxPages: 50,
+            checkCampaigns: $checkCampaigns,
+            dryRun: false
+        );
+
+        $status = !empty($result['success']) ? 200 : (!empty($result['locked']) ? 409 : 422);
+
+        return response()->json($result, $status);
     }
 
     /**

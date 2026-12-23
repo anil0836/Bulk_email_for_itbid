@@ -174,6 +174,9 @@ Route::middleware(['app_auth'])->group(function () {
     Route::middleware(['permission:dashboard.view'])->group(function () {
         Route::get('/api/dashboard/stats', [DashboardController::class, 'apiStats'])->name('api.dashboard.stats');
         Route::get('/api/dashboard/recipient-list', [DashboardController::class, 'apiRecipientList'])->name('api.dashboard.recipient_list');
+        Route::post('/api/dashboard/sync-pabbly-bounces', [DashboardController::class, 'apiSyncPabblyBounces'])
+            ->middleware('throttle:6,1')
+            ->name('api.dashboard.sync_pabbly_bounces');
     });
 
     // CRM & Campaign Compose APIs (Strictly governed by campaign.create)

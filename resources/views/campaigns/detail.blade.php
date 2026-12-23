@@ -1403,6 +1403,15 @@
                 const isRetrying = l.delivery_status === 'queued' && (l.next_retry_at || (l.error_message && (l.error_message.includes('Rate limit hit') || l.error_message.includes('scheduled for retry'))));
                 if (isRetrying) {
                     statusHtml = '<span class="badge bg-warning-soft text-amber-800"><i class="bi bi-clock-history me-1"></i>Retrying</span>';
+                } else if (l.delivery_status === 'bounce') {
+                    const bt = String(l.bounce_type || '').toLowerCase();
+                    if (bt === 'hard_bounce') {
+                        statusHtml = '<span class="badge bg-danger-soft">Hard Bounce</span>';
+                    } else if (bt === 'soft_bounce') {
+                        statusHtml = '<span class="badge bg-warning-soft text-amber-800">Soft Bounce</span>';
+                    } else {
+                        statusHtml = statusBadges.bounce;
+                    }
                 } else {
                     statusHtml = statusBadges[l.delivery_status] || l.delivery_status;
                 }

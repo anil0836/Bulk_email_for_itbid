@@ -157,7 +157,12 @@ class EmailSuppressionService
             'unsubscribed' => GlobalSuppression::where('status', 'suppressed')
                 ->where(function ($q) {
                     $q->where('reason', 'like', '%unsub%')
-                      ->orWhere('source', 'like', '%pabbly%');
+                      ->orWhere(function ($sub) {
+                          $sub->where('source', 'like', '%pabbly%')
+                              ->where('reason', 'not like', '%bounce%')
+                              ->where('reason', 'not like', '%spam%')
+                              ->where('reason', 'not like', '%complaint%');
+                      });
                 })->count(),
             'hard_bounces' => GlobalSuppression::where('status', 'suppressed')
                 ->where('reason', 'like', '%bounce%')->count(),
